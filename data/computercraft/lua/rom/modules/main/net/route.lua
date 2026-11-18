@@ -1,0 +1,83 @@
+-- Routing table with longest prefix match. Routes point at interface names
+-- hey, google longest prefix match! pretty cool stuff.
+-- (e.g. "pin3", "radio"), not raw pin numbers.
+--   routes:add("10.1.1.0/24", "pin3")   -- Local Subnet (direct attach)
+--   routes:add("10.3.0.0/16", "radio")  -- Route B
+--   routes:add("0.0.0.0/0",   "pin6")   -- Default gateway (if applicable)
+
+local ipmod = require("net.ip")
+
+local route = {}
+route.__index = route
+
+function route.new()
+    -- version changes whenever a route is added/removed (caches key off it)
+    return setmetatable({ list = {}, version = 0 }, route)
+end
+
+-- Add (or replace) a route. Lower metric wins on equal prefix length.
+function route:add(cidr, ifaceName, metric)
+    local net, prefix = ipmod.parseCIDR(cidr)
+    if not net then return false, "Malformed CIDR: " .. tostring(cidr) end
+    net = net - net % (2 ^ (32 - prefix)) -- normalise host bits away
+    self:remove(ipmod.tostring(net) .. "/" .. prefix)
+    table.insert(self.list, {
+        net = net, prefix = prefix, iface = ifaceName, metric = metric or 0,
+    })
+    self.version = (self.version or 0) + 1
+    return true
+end
+
+function route:remove(cidr)
+    local net, prefix = ipmod.parseCIDR(cidr)
+    if not net then return false end
+    net = net - net % (2 ^ (32 - prefix))
+    for i, r in ipairs(self.list) do
+        if r.net == net and r.prefix == prefix then
+            table.remove(self.list, i)
+            self.version = (self.version or 0) + 1
+            return true
+        end
+    end
+    return false
+end
+
+-- Longest-prefix match. Returns interface name (or nil), and the route entry.
+function route:lookup(addrStr)
+    local addr = ipmod.parse(addrStr)
+    if not addr then return nil end
+    local best
+    for _, r in ipairs(self.list) do
+        if ipmod.inSubnet(addr, r.net, r.prefix) then
+            if not best or r.prefix > best.prefix
+                or (r.prefix == best.prefix and r.metric < best.metric) then
+                best = r
+            end
+        end
+    end
+    if best then return best.iface, best end
+    return nil
+end
+
+-- For saving to JSON: { {cidr=..., iface=..., metric=...}, ... }
+function route:toList()
+    local out = {}
+    for _, r in ipairs(self.list) do
+        out[#out + 1] = {
+            cidr = ipmod.tostring(r.net) .. "/" .. r.prefix,
+            iface = r.iface, metric = r.metric,
+        }
+    end
+    return out
+end
+
+function route.fromList(list)
+    local rt = route.new()
+    for _, r in ipairs(list or {}) do
+        local ok, err = rt:add(r.cidr, r.iface, r.metric)
+        if not ok then print("Skipping route: " .. err) end
+    end
+    return rt
+end
+
+return route
