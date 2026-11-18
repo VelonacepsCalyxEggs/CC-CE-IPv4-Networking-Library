@@ -1,0 +1,4 @@
+.editorconfig
+/guides/*
+kenobiradioserver.lua
+kenobiradioclient.lua
