@@ -34,7 +34,7 @@ local function getRadios()
                 end
             end
             if hasTx then
-                radios[#radios + 1] = {
+                radios["radio" .. hub.id .. "_" .. pin] = {
                     enabled = true,
                     hub = hub.id,
                     pin = pin,
@@ -115,11 +115,11 @@ for _, w in ipairs(cfg.wired) do
 end
 
 local HAS_WIRELESS_CAPABILITY = false
-if cfg.radios and #cfg.radios > 0 then
-  for _, r in ipairs(cfg.radios) do
+if next(cfg.radios) ~= nil then
+  for k, r in pairs(cfg.radios) do
     if r.enabled then
       local radioIface = iface.radioFromPeripherals(
-        "radio", { r.hub, r.pin }, r.channel, r.rf, { hairpin = r.hairpin })
+        k, { r.hub, r.pin }, r.channel, r.rf, { hairpin = r.hairpin })
       if radioIface then
         HAS_WIRELESS_CAPABILITY = true
         stack:addInterface(radioIface)

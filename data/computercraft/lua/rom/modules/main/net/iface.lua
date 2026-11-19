@@ -102,14 +102,24 @@ end
 -- opts (optional): hairpin, filter (see iface.radio); channel is filled in for you.
 function iface.radioFromPeripherals(name, location, channel, level, opts)
     opts = opts or {}
-    print("Trying to find radios at " .. tostring(location[1]),  tostring(location[2]) .. "...")
+    local isHub = type(location) == "table" and #location == 2
+
+    if isHub then
+        print("Trying to find radios at " .. tostring(location[1]) .. ", " .. tostring(location[2]) .. "...")
+    else
+        print("Trying to find radios at " .. tostring(location) .. "...")
+    end
     local radio = cee.getModem(location)
     if radio then
         if radio.getRole() == "tx" then
             radio.setChannel(channel)
             radio.setLevel(level)
         else
-            error("Radio modem must have TX capability; found RX-only at " .. tostring(location[1]) .. ", " .. tostring(location[2]), 0)
+            if isHub then
+              error("Radio modem must have TX capability; found RX-only at " .. tostring(location[1]) .. ", " .. tostring(location[2]), 0)
+            else
+              error("Radio modem must have TX capability; found RX-only at " .. tostring(location), 0)
+            end
         end
         return iface.radio(name, radio,
             { channel = channel, hairpin = opts.hairpin, filter = opts.filter })
