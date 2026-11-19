@@ -146,6 +146,8 @@ function Stack.new(opts)
     opts = opts or {}
     local self = setmetatable({}, Stack)
     self.ip = opts.ip or "0.0.0.0"
+    self.addresses = {}   -- ifaceName => "ip"
+    self.ownedIps  = {}   -- "ip" => ifaceName
     self.mac = persistentMAC()
     if opts.mac ~= nil then
         assert(ipmod.validMAC(opts.mac) and opts.mac:upper() == self.mac,
@@ -173,6 +175,17 @@ function Stack.new(opts)
         assert(type(opts.firewall) == "table", "firewall must be a configuration table")
         if opts.firewall.enabled then
             self.firewall = require("net.firewall").new(self.routes, opts.firewall)
+        end
+    end
+    if opts.nat then
+        assert(type(opts.nat) == "table", "nat must be a configuration table")
+        if opts.nat.enabled then
+            self.nat = require("net.nat").new(self, opts.nat)
+        end
+    end
+    if opts.addresses then
+        for ifaceName, address in pairs(opts.addresses) do
+            self:setAddress(ifaceName, address)
         end
     end
     if opts.dhcp then
@@ -203,6 +216,33 @@ function Stack.new(opts)
     self.lastReport = { interfaces = {}, total = {} }
     if opts.log == nil then self.log = print else self.log = opts.log end
     return self
+end
+
+--- Assign an address to an interface. The first address assigned while stack.ip
+--- is still 0.0.0.0 is promoted to the primary alias.
+function Stack:setAddress(ifaceName, address)
+    assert(type(ifaceName) == "string", "ifaceName must be a string")
+    assert(ipmod.parse(address), "invalid address: " .. tostring(address))
+    local old = self.addresses[ifaceName]
+    if old then self.ownedIps[old] = nil end
+    self.addresses[ifaceName] = address
+    self.ownedIps[address] = ifaceName
+    if self.ip == "0.0.0.0" then self.ip = address end
+end
+
+function Stack:clearAddress(ifaceName)
+    local old = self.addresses[ifaceName]
+    if old then
+        self.ownedIps[old] = nil
+        self.addresses[ifaceName] = nil
+    end
+end
+
+function Stack:getAddress(ifaceName) return self.addresses[ifaceName] end
+
+--- True if address is this machine's (the primary alias or any interface address).
+function Stack:ownsAddress(address)
+    return address == self.ip or self.ownedIps[address] ~= nil
 end
 
 function Stack:_log(msg)
@@ -269,6 +309,7 @@ local REPORT_ORDER = {
     "rx_events", "rx_own", "rx_filtered", "rx_unclaimed", "rx_invalid", "rx_spoofed",
     "rx_unconfigured", "rx_neighbor_full", "rx_not_for_us", "delivered", "forwarded",
     "closed_port", "hairpin_dropped", "firewall_denied", "ttl_expired", "no_route",
+    "nat_out", "nat_in", "nat_no_port", "nat_no_flow",
     "tx_packets", "tx_failed", "tx_queue_full", "tx_bytes",
 }
 
@@ -482,8 +523,9 @@ function Stack:send(destIp, transport, ttl)
     if self.txActive[ifaceName] and type(transport.payload) == "table" then
         transport.payload = copyValue(transport.payload, 0) -- it is sent later; don't share it
     end
+    local srcIp = self.addresses[ifaceName] or self.ip
     return self:output(ifaceName,
-        ipmod.newPacket(self.ip, destIp, transport, ttl or self.defaultTTL))
+        ipmod.newPacket(srcIp, destIp, transport, ttl or self.defaultTTL))
 end
 
 --- Low-level send. sport is where the answer should go (0 = no reply expected);
@@ -590,7 +632,7 @@ function Stack:input(iface, raw)
 
     -- 2. Ingress filtering (IP Spoofing Protection)
     if hasIp then
-        if pck.src == self.ip then
+        if self:ownsAddress(pck.src) then
             self:_spoof(iface, pck, "this machine")
             return
         end
@@ -628,7 +670,8 @@ function Stack:input(iface, raw)
     self:_log("Received " .. describe(pck))
 
     -- 4. Local delivery or forwarding
-    if pck.dest == self.ip then
+    if self:ownsAddress(pck.dest) then
+        if self.nat and self.nat:handleReturn(pck, iface) then return end
         self:_deliver(pck, iface)
     elseif pck.dest == "255.255.255.255" then
         if pck.data.protocol == "UDP" then
@@ -677,6 +720,20 @@ function Stack:_forward(pck, iface)
         self:_log("Firewall denied " .. pck.data.protocol .. " traffic from " .. pck.src ..
             " to " .. pck.dest .. " via " .. tostring(nextHop))
         return
+    end
+    if self.nat then
+        if self.nat:isLanIface(iface.name) and self.nat:isWanIface(nextHop) then
+            if not self.nat:translateOut(pck) then
+                self:_count(iface.name, "nat_no_port")
+                return
+            end
+            self:_count(iface.name, "nat_out")
+        elseif self.nat:isWanIface(iface.name) then
+            if not self.nat:translateIn(pck) then
+                self:_count(iface.name, "nat_no_flow")
+                return
+            end
+        end
     end
     self:_log("Routing packet from " .. pck.src .. " to " .. pck.dest ..
         " via " .. tostring(nextHop))
@@ -756,6 +813,7 @@ function Stack:handleEvent(ev)
 end
 
 function Stack:sweep()
+    if self.nat then self.nat:sweep() end
     self.neighbors:sweep(function(mac, entry)
         self:_log("ARP entry for MAC: " .. mac .. " with IP: " .. tostring(entry.ip) .. " expired.")
     end)

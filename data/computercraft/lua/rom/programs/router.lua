@@ -77,7 +77,20 @@ local cfg, existed = config.load(CONFIG_PATH, {
     dns = { enabled = true, ttl = 60, records = {} },
     wired = defaultWired,
     routes = {
-      { cidr = "0.0.0.0/0", iface = "pin3" }
+      { cidr = "192.168.1.0/24", iface = "pin3" },       -- LAN subnet (DHCP pool source)
+      { cidr = "0.0.0.0/0",   iface = "pin3" },       -- WAN (edit to your WAN iface)
+    },
+    -- Address per interface. `ip` above is the LAN gateway (what clients are told);
+    -- `addresses` adds the WAN address (and any other interface addresses).
+    addresses = { ["pin3"] = "0.0.0.0" }, -- CHANGE THIS TO AN ACTUAL ADDRESS
+
+    nat = {
+        enabled = false,
+        lan = { firstPort },
+        wan = { "pin3" },             -- set to the WAN interface name in config JSON
+        -- public_ip = "...", -- optional; default = WAN interface's address
+        timeouts = { udp = 60, tcp = 600, icmp = 10 },
+        max_flows = 4096,
     },
 })
 
@@ -106,6 +119,8 @@ local stack = Stack.new({
     statsInterval = cfg.stats_interval,
     firewall = cfg.firewall,
     dhcp = cfg.dhcp,
+    nat = cfg.nat,
+    addresses = cfg.addresses,
     routes = route.fromList(cfg.routes),
     log = cfg.log or false
 })
@@ -149,7 +164,18 @@ end
 if stack.dhcpServer and #stack.routes.list == 0 then
     print("WARNING: DHCP has no address pool yet; configure routes before serving clients.")
 end
-
+if stack.nat then
+    if not stack.interfaces[stack.nat.wan] then
+        print("WARNING: nat.wan '" .. stack.nat.wan .. "' is not a configured interface")
+    end
+    for _, name in ipairs(cfg.nat.lan or {}) do
+        if not stack.interfaces[name] then
+            print("WARNING: nat.lan lists unknown interface '" .. name .. "'")
+        end
+    end
+    print("NAT: LAN -> " .. table.concat(cfg.nat.lan or {}, ",") ..
+        " via " .. stack.nat.wan .. " as " .. (cfg.nat.public_ip or cfg.addresses[stack.nat.wan] or "unknown"))
+end
 -- Say what is switched on (config.load fills in defaults, so features can turn
 -- on without you editing the file).
 if stack.dhcpServer then

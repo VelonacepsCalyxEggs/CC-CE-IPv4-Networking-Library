@@ -1,0 +1,211 @@
+-- net/nat.lua
+-- Source NAT (SNAT / masquerade) with port rewriting.
+--
+--   Outbound (LAN -> WAN):  client:port -> remote        =>  public_ip:wan_port -> remote
+--   Inbound  (WAN -> LAN):  remote -> public_ip:wan_port =>  remote -> client:port
+--
+-- A flow table keyed by translated WAN port remembers where to send the reply.
+-- ICMP echo uses packet_id as the pseudo-port.
+--
+-- config:
+--   lan = { "pin3", ... }          LAN interfaces (source rewritten outbound)
+--   wan = "radio1_4"               WAN interface (destination rewritten inbound)
+--   public_ip = "95.31.138.156"    optional; default = WAN interface's address
+--   max_flows = 4096
+--   timeouts  = { udp = 60, tcp = 600, icmp = 10 }   seconds
+
+local ipmod = require("net.ip")
+
+local Nat = {}
+Nat.__index = Nat
+
+local function now()
+    if os.epoch then return os.epoch("utc") / 1000 end
+    return os.clock()
+end
+
+function Nat.new(stack, config)
+    assert(type(config) == "table", "nat config must be a table")
+    assert(type(config.wan) == "string", "nat.wan must be an interface name")
+    assert(type(config.lan) == "table" and #config.lan > 0,
+        "nat.lan must be a non-empty list of interface names")
+    local self = setmetatable({
+        stack = stack,
+        wan = config.wan,
+        lan = {},
+        publicIp = config.public_ip,
+        maxFlows = config.max_flows or 4096,
+        timeouts = config.timeouts or { udp = 60, tcp = 600, icmp = 10 },
+        flowsOut = {},
+        flowsIn  = {},
+        usedPorts = {},
+        nextPort = { UDP = 32768, TCP = 32768 },
+        nextIcmpId = 1024,
+    }, Nat)
+    for _, name in ipairs(config.lan) do self.lan[name] = true end
+    assert(not self.lan[config.wan], "nat.wan must not also be a nat.lan interface")
+    return self
+end
+
+function Nat:isWanIface(name) return name == self.wan end
+function Nat:isLanIface(name) return self.lan[name] == true end
+
+function Nat:_publicIp()
+    if self.publicIp then return self.publicIp end
+    local ip = self.stack:getAddress(self.wan)
+    if not ip then
+        error("NAT: no public_ip configured and WAN interface has no address", 2)
+    end
+    return ip
+end
+
+local function keyOut(proto, lip, lport, rip, rport)
+    return proto .. "|" .. lip .. "|" .. tostring(lport) .. "|" .. rip .. "|" .. tostring(rport)
+end
+local function keyIn(proto, wport, rip, rport)
+    return proto .. "|" .. tostring(wport) .. "|" .. rip .. "|" .. tostring(rport)
+end
+
+function Nat:_allocateWanPort(proto)
+    local cursor = self.nextPort[proto] or 32768
+    for _ = 1, 16384 do
+        cursor = cursor + 1
+        if cursor > 65535 then cursor = 32768 end
+        if not self.usedPorts[proto .. "|" .. cursor] then
+            self.nextPort[proto] = cursor
+            return cursor
+        end
+    end
+    return nil
+end
+
+function Nat:_allocateIcmpId()
+    for _ = 1, 16384 do
+        self.nextIcmpId = self.nextIcmpId + 1
+        if self.nextIcmpId > 65535 then self.nextIcmpId = 1024 end
+        if not self.usedPorts["ICMP|" .. self.nextIcmpId] then
+            return self.nextIcmpId
+        end
+    end
+    return nil
+end
+
+function Nat:_expireFlow(flow)
+    if flow.outKey then self.flowsOut[flow.outKey] = nil end
+    if flow.inKey  then self.flowsIn[flow.inKey]  = nil end
+    if flow.wanPort then self.usedPorts[flow.proto .. "|" .. flow.wanPort] = nil end
+end
+
+function Nat:sweep()
+    local t = now()
+    for _, flow in pairs(self.flowsIn) do
+        if flow.expires <= t then self:_expireFlow(flow) end
+    end
+end
+
+-- Called from Stack:_forward for LAN => WAN traffic. Returns true on success,
+-- false when the flow table is full (caller counts nat_no_port and drops).
+function Nat:translateOut(pck)
+    local proto = pck.data.protocol
+    if proto ~= "UDP" and proto ~= "TCP" and proto ~= "ICMP" then return true end
+
+    if proto == "ICMP" then
+        if pck.data.payload.type ~= ipmod.ICMP.ECHO_REQUEST then return true end
+        local id = self:_allocateIcmpId()
+        if not id then return false end
+        local outKey = keyOut("ICMP", pck.src, 0, pck.dest, 0)
+        local inKey  = keyIn("ICMP", id, pck.dest, 0)
+        local flow = {
+            proto = "ICMP", lanIp = pck.src, lanPort = 0,
+            wanIp = self:_publicIp(), wanPort = id,
+            remoteIp = pck.dest, remotePort = 0,
+            origIcmpId = pck.data.payload.packet_id,
+            expires = now() + (self.timeouts.icmp or 10),
+            outKey = outKey, inKey = inKey,
+        }
+        self.flowsOut[outKey] = flow
+        self.flowsIn[inKey] = flow
+        self.usedPorts["ICMP|" .. id] = true
+        pck.src = flow.wanIp
+        pck.data.payload.packet_id = id
+        return true
+    end
+
+    local outKey = keyOut(proto, pck.src, pck.data.sport, pck.dest, pck.data.dport)
+    local flow = self.flowsOut[outKey]
+    if not flow then
+        if #self.flowsIn >= self.maxFlows then return false end
+        local wanPort = self:_allocateWanPort(proto)
+        if not wanPort then return false end
+        local inKey = keyIn(proto, wanPort, pck.dest, pck.data.dport)
+        flow = {
+            proto = proto, lanIp = pck.src, lanPort = pck.data.sport,
+            wanIp = self:_publicIp(), wanPort = wanPort,
+            remoteIp = pck.dest, remotePort = pck.data.dport,
+            expires = now() + (self.timeouts[proto:lower()] or 60),
+            outKey = outKey, inKey = inKey,
+        }
+        self.flowsOut[outKey] = flow
+        self.flowsIn[inKey] = flow
+        self.usedPorts[proto .. "|" .. wanPort] = true
+    else
+        flow.expires = now() + (self.timeouts[proto:lower()] or 60)
+    end
+    pck.src = flow.wanIp
+    pck.data.sport = flow.wanPort
+    return true
+end
+
+-- Called from Stack:input (via handleReturn) and Stack:_forward for WAN traffic.
+-- Only packets addressed to public_ip are translated; everything else passes.
+function Nat:translateIn(pck)
+    if pck.dest ~= self:_publicIp() then return true end
+    local proto = pck.data.protocol
+    if proto ~= "UDP" and proto ~= "TCP" and proto ~= "ICMP" then return true end
+
+    if proto == "ICMP" then
+        if pck.data.payload.type ~= ipmod.ICMP.ECHO_REPLY then return true end
+        local key = keyIn("ICMP", pck.data.payload.packet_id, pck.src, 0)
+        local flow = self.flowsIn[key]
+        if not flow then return false end
+        flow.expires = now() + (self.timeouts.icmp or 10)
+        pck.dest = flow.lanIp
+        pck.data.payload.packet_id = flow.origIcmpId
+        return true
+    end
+
+    local key = keyIn(proto, pck.data.dport, pck.src, pck.data.sport)
+    local flow = self.flowsIn[key]
+    if not flow then return false end
+    flow.expires = now() + (self.timeouts[proto:lower()] or 60)
+    pck.dest = flow.lanIp
+    pck.data.dport = flow.lanPort
+    return true
+end
+
+-- Called from Stack:input for packets addressed to one of our IPs, before delivery.
+-- If the packet is a return flow on the WAN interface, translate and forward it.
+function Nat:handleReturn(pck, iface)
+    if not self:isWanIface(iface.name) then return false end
+    local proto = pck.data.protocol
+    if proto ~= "UDP" and proto ~= "TCP" and proto ~= "ICMP" then return false end
+    if proto == "ICMP" and pck.data.payload.type ~= ipmod.ICMP.ECHO_REPLY then
+        return false
+    end
+    local savedDest = pck.dest
+    local savedDport = pck.data.dport
+    local savedId = proto == "ICMP" and pck.data.payload.packet_id
+    if not self:translateIn(pck) then return false end
+    local nextHop = self.stack.routes:lookup(pck.dest)
+    if not nextHop or not self:isLanIface(nextHop) then
+        pck.dest = savedDest
+        pck.data.dport = savedDport
+        if proto == "ICMP" then pck.data.payload.packet_id = savedId end
+        return false
+    end
+    self.stack:_count(iface.name, "nat_in")
+    self.stack:output(nextHop, pck)
+    return true
+end
+
+return Nat
