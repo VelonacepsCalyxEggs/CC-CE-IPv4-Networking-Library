@@ -44,6 +44,21 @@ function Nat.new(stack, config)
     }, Nat)
     for _, name in ipairs(config.lan) do self.lan[name] = true end
     assert(not self.lan[config.wan], "nat.wan must not also be a nat.lan interface")
+    self.forwards = {}
+    for _, rule in ipairs(config.forwards or {}) do
+        assert(type(rule.proto) == "string" and (rule.proto == "TCP" or rule.proto == "UDP"),
+            "nat.forwards[*].proto must be TCP or UDP")
+        assert(type(rule.public_port) == "number" and rule.public_port >= 1 and rule.public_port <= 65535,
+            "nat.forwards[*].public_port must be 1..65535")
+        assert(ipmod.parse(rule.lan_ip), "nat.forwards[*].lan_ip must be an address")
+        assert(type(rule.lan_port) == "number" and rule.lan_port >= 1 and rule.lan_port <= 65535,
+            "nat.forwards[*].lan_port must be 1..65535")
+        local key = rule.proto .. "|" .. rule.public_port
+        assert(not self.forwards[key], "duplicate nat.forwards entry: " .. key)
+        self.forwards[key] = rule
+        -- reserve the public port so outbound SNAT allocation never picks it
+        self.usedPorts[rule.proto .. "|" .. rule.public_port] = true
+    end
     return self
 end
 
@@ -176,7 +191,23 @@ function Nat:translateIn(pck)
 
     local key = keyIn(proto, pck.data.dport, pck.src, pck.data.sport)
     local flow = self.flowsIn[key]
-    if not flow then return false end
+    if not flow then
+        -- A new external client hitting a port-forwarded port, seed the flow.
+        local rule = self:_findForward(proto, pck.data.dport)
+        if not rule then return false end
+        if #self.flowsIn >= self.maxFlows then return false end
+        local outKey = keyOut(proto, rule.lan_ip, rule.lan_port, pck.src, pck.data.sport)
+        flow = {
+            proto = proto, lanIp = rule.lan_ip, lanPort = rule.lan_port,
+            wanIp = self:_publicIp(), wanPort = rule.public_port,
+            remoteIp = pck.src, remotePort = pck.data.sport,
+            expires = now() + (self.timeouts[proto:lower()] or 60),
+            outKey = outKey, inKey = key,
+            forwarded = true,
+        }
+        self.flowsOut[outKey] = flow
+        self.flowsIn[key]  = flow
+    end
     flow.expires = now() + (self.timeouts[proto:lower()] or 60)
     pck.dest = flow.lanIp
     pck.data.dport = flow.lanPort
@@ -200,12 +231,21 @@ function Nat:handleReturn(pck, iface)
     if not nextHop or not self:isLanIface(nextHop) then
         pck.dest = savedDest
         pck.data.dport = savedDport
+        pck.ttl = pck.ttl - 1
+        if pck.ttl <= 0 then
+            self.stack:_count(iface.name, "ttl_expired")
+            return true
+        end
         if proto == "ICMP" then pck.data.payload.packet_id = savedId end
         return false
     end
     self.stack:_count(iface.name, "nat_in")
     self.stack:output(nextHop, pck)
     return true
+end
+
+function Nat:_findForward(proto, publicPort)
+    return self.forwards[proto .. "|" .. publicPort]
 end
 
 return Nat

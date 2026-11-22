@@ -86,7 +86,7 @@ function iface.radio(name, radio, opts)
         receive = function(self, ev)
             -- ev = { "cee_radio_message", channel, senderId, packet, distance, margin }
             if ev[1] ~= "cee_radio_message" then return false end
-            -- if self.channel ~= nil and ev[2] ~= self.channel then return false end
+            if self.channel ~= nil and ev[2] ~= self.channel then return false end
             if self.filter and not self.filter(ev[2], ev[3], ev[5], ev[6]) then
                 return true, nil, "filtered"
             end

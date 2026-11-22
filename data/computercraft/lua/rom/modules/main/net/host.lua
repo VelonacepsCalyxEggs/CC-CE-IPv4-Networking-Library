@@ -40,14 +40,30 @@ function host.new(opts)
         log = opts.verbose and print or false,
     })
     if opts.pin ~= false then
-        stack:addInterface(iface.pin("uplink", opts.pin or 1))
+        local peripheralOnPin = cee.getPeripheral(opts.pin or 1)
+        if peripheralOnPin and type(peripheralOnPin.getRole) == "function" then
+            local ok, role = pcall(peripheralOnPin.getRole)
+            if ok and role == "tx" then
+              -- TODO: Unify the radio interface options... maybe write default channels into .host?
+                if opts.radio then
+                  local radio = iface.radioFromPeripherals(
+                      "radio", opts.pin or 1, opts.radio.tx_channel, opts.radio.rf)
+                  if radio then stack:addInterface(radio) else print("No radio found, continuing without it.") end
+                else
+                  local radio = iface.radioFromPeripherals("radio", opts.pin or 1, 4212, 32)
+                  if radio then stack:addInterface(radio) else print("No radio found, continuing without it.") end
+                end
+            end
+        else
+            stack:addInterface(iface.pin("uplink", opts.pin or 1))
+        end
     end
-    if opts.radio then
-        local r = opts.radio
-        local radio = iface.radioFromPeripherals(
-            "radio", r.location, r.channel, r.rf)
-        if radio then stack:addInterface(radio) else print("No radio found, continuing without it.") end
-    end
+    -- if opts.radio then
+    --     local r = opts.radio
+    --     local radio = iface.radioFromPeripherals(
+    --         "radio", r.location, r.channel, r.rf)
+    --     if radio then stack:addInterface(radio) else print("No radio found, continuing without it.") end
+    -- end
     if #stack.ifaceList == 0 then
         error("No usable interface: set opts.pin and/or attach a radio.")
     end

@@ -67,7 +67,7 @@ local cfg, existed = config.load(CONFIG_PATH, {
         pool = "routes",
         interfaces = { firstPort },
         lease_time = 3600,
-        ttl = 2,
+        ttl = 64,
         -- optional: gateway / dns (both default to this router), excluded_ips = { ... }
         -- for static hosts, enforce_ttl = true to clamp the TTL of packets from leased
         -- addresses (clients already apply the lease ttl themselves)
@@ -83,11 +83,13 @@ local cfg, existed = config.load(CONFIG_PATH, {
     -- Address per interface. `ip` above is the LAN gateway (what clients are told);
     -- `addresses` adds the WAN address (and any other interface addresses).
     addresses = { ["pin3"] = "0.0.0.0" }, -- CHANGE THIS TO AN ACTUAL ADDRESS
-
     nat = {
         enabled = false,
         lan = { firstPort },
-        wan = { "pin3" },             -- set to the WAN interface name in config JSON
+        wan = "pin3",             -- set to the WAN interface name in config JSON
+        forwards = {
+          { proto = "TCP", public_port = 80,  lan_ip = "192.168.1.2", lan_port = 80  },
+        },
         -- public_ip = "...", -- optional; default = WAN interface's address
         timeouts = { udp = 60, tcp = 600, icmp = 10 },
         max_flows = 4096,
@@ -175,6 +177,15 @@ if stack.nat then
     end
     print("NAT: LAN -> " .. table.concat(cfg.nat.lan or {}, ",") ..
         " via " .. stack.nat.wan .. " as " .. (cfg.nat.public_ip or cfg.addresses[stack.nat.wan] or "unknown"))
+    if next(stack.nat.forwards) then
+        local list = {}
+        for _, rule in pairs(stack.nat.forwards) do
+            list[#list + 1] = rule.proto .. " " .. rule.public_port ..
+                " -> " .. rule.lan_ip .. ":" .. rule.lan_port
+        end
+        table.sort(list)
+        print("NAT forwards: " .. table.concat(list, ", "))
+    end
 end
 -- Say what is switched on (config.load fills in defaults, so features can turn
 -- on without you editing the file).
