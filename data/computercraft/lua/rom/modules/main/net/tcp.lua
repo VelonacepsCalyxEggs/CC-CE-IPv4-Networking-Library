@@ -21,21 +21,36 @@
 -- (e.g. inside parallel.waitForAny), never from inside a bind handler or onData.
 -- While it waits, that coroutine discards every other event it is handed, so
 -- hand work to it through a table queue (events are only good as wake-ups).
+---@class TcpPacketOpts
+---@field retries? integer
+---@field timeout? integer
 
+---@class Tcp
 local tcp = {}
 
 local nextId = math.random(1, 1000000)
 
+---@class TcpSocket
+---@field stack Stack
+---@field port integer
+---@field onData fun(src: ipaddress, p: payload, pid: integer, sport: port)
+---@field seen table<string,boolean>
+---@field seenCount integer
 local Socket = {}
 Socket.__index = Socket
 
 -- Open a reliable socket. port = nil picks a free ephemeral port.
 -- onData(src, payload, packetId, sport) runs once per unique DATA packet;
 -- sport is the sender's port, i.e. where a reply should go.
+---@param stack Stack
+---@param port? port
+---@param onData? fun(pck: ippacket, t: tcptransport, s: Stack)
 function tcp.socket(stack, port, onData)
     port = port or stack:allocPort()
+    --- @type TcpSocket
     local sock = setmetatable({
         stack = stack, port = port, onData = onData, seen = {}, seenCount = 0,
+---@diagnostic disable-next-line: param-type-mismatch
     }, Socket)
 
     stack:bindTCP(port, function(pck, t, s)
@@ -58,6 +73,12 @@ end
 
 -- Send payload reliably from this socket. Returns true, attempts  or  false, reason.
 -- opts: retries (default 3), timeout seconds per attempt (default 2)
+---@param dest ipaddress
+---@param dport port
+---@param payload payload
+---@param opts? TcpPacketOpts
+---@return boolean
+---@return "timeout"|integer|string?
 function Socket:send(dest, dport, payload, opts)
     opts = opts or {}
     local retries = opts.retries or 3
@@ -88,11 +109,22 @@ function Socket:close()
 end
 
 -- Bind port as a receiving socket (same as tcp.socket(stack, port, onData)).
+---@param stack Stack
+---@param port port
+---@param onData fun(pck: ippacket, t: tcptransport, s: Stack)
+---@return TcpSocket
 function tcp.attach(stack, port, onData)
     return tcp.socket(stack, port, onData)
 end
 
 -- One-shot reliable send from a temporary ephemeral port.
+---@param stack Stack
+---@param dest ipaddress
+---@param dport port
+---@param payload payload
+---@param opts TcpPacketOpts
+---@return boolean
+---@return integer|"timeout"|string?
 function tcp.send(stack, dest, dport, payload, opts)
     local sock = tcp.socket(stack)
     local ok, info = sock:send(dest, dport, payload, opts)

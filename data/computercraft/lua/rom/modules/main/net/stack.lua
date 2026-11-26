@@ -37,12 +37,19 @@ local ICMP = ipmod.ICMP
 local unpack = table.unpack or unpack
 
 -- FIFOs for the transmit queues
+---@return Fifo
 local function newFifo() return { items = {}, first = 1, last = 0, n = 0 } end
+
+---@param fifo Fifo
+---@param item ippacket
 local function push(fifo, item)
     fifo.last = fifo.last + 1
     fifo.items[fifo.last] = item
     fifo.n = fifo.n + 1
 end
+
+---@param fifo Fifo
+---@return ippacket?
 local function pop(fifo)
     local item = fifo.items[fifo.first]
     fifo.items[fifo.first] = nil
@@ -53,6 +60,8 @@ end
 
 -- Small control traffic (ICMP, TCP ACKs, DNS, DHCP) is sent ahead of bulk data waiting
 -- for the same interface, so a ping doesn't queue behind a burst of audio.
+--- @param packet ippacket
+--- @return boolean
 local function isControl(packet)
     local t = packet.data
     if type(t) ~= "table" then return false end
@@ -65,19 +74,145 @@ local function isControl(packet)
     return false
 end
 
+---@generic T
+---@param value T
+---@param depth integer
+---@return T
 local function copyValue(value, depth)
     if type(value) ~= "table" or depth > 16 then return value end
+
+    ---@cast value table<any, any>
+    ---@type table<any, any>
     local copy = {}
-    for k, v in pairs(value) do copy[k] = copyValue(v, depth + 1) end
+    for k, v in pairs(value) do
+        copy[k] = copyValue(v, depth + 1)
+    end
+---@diagnostic disable-next-line: undefined-doc-name
+    ---@cast copy T
     return copy
 end
+---@alias IngressMode "strict"|"loose"|"off"
 
+---@class IngressConfig
+---@field default? IngressMode
+---@field interfaces? table<string, IngressMode>
+
+---@class StackOptions
+---@field ip? ipaddress
+---@field mac? macaddress Must match .host identity
+---@field hostname? string
+---@field forwarding? boolean true = act as a router
+---@field ingress? IngressConfig
+---@field strictIngress? boolean legacy shortcut for ingress.default
+---@field ttl? integer Default packet TTL (64)
+---@field routes? RouteTable
+---@field arpTimeout? integer Milliseconds before a neighbor entry expires
+---@field maxNeighbors? integer
+---@field neighborPolicy? NeighborPolicy
+---@field sweepInterval? number Seconds between neighbor-table sweeps
+---@field log? (fun(msg: string): nil | false) false = silent
+---@field statsInterval? number Seconds between periodic stats lines (0 = off)
+---@field statsLog? fun(line: string)
+---@field statsBytes? boolean Count tx_bytes (needs textutils)
+---@field txQueue? integer Packets queued per interface and priority
+---@field hardwareStats? fun(): table<string, integer>
+---@field firewall? FirewallConfig
+---@field dhcp? DhcpServerConfig
+---@field dns? ipaddress
+---@field nat? NatConfig
+---@field addresses? table<string, ipaddress> Per-interface addresses
+
+---@class Fifo
+---@field items table<integer, ippacket>
+---@field first integer
+---@field last integer
+---@field n integer
+
+---@class StackCounters
+---@field rx_events? integer
+---@field rx_own? integer
+---@field rx_filtered? integer
+---@field rx_invalid? integer
+---@field rx_spoofed? integer
+---@field rx_unconfigured? integer
+---@field rx_neighbor_full? integer
+---@field rx_not_for_us? integer
+---@field rx_unclaimed? integer
+---@field delivered? integer
+---@field forwarded? integer
+---@field closed_port? integer
+---@field hairpin_dropped? integer
+---@field firewall_denied? integer
+---@field ttl_expired? integer
+---@field no_route? integer
+---@field nat_out? integer
+---@field nat_in? integer
+---@field nat_no_port? integer
+---@field nat_no_flow? integer
+---@field tx_packets? integer
+---@field tx_failed? integer
+---@field tx_bytes? integer
+---@field tx_peak_pps? integer
+---@field tx_queue_peak? integer
+---@field tx_queue_full? integer
+
+---@class StackStats
+---@field interfaces table<string, StackCounters>
+---@field total StackCounters
+---@field seconds number
+---@field hardware? table<string, integer>
+
+---@class Stack
+---@field ip ipaddress Primary alias (first address assigned)
+---@field mac macaddress
+---@field hostname string
+---@field dnsServer? ipaddress
+---@field dnsCache? table<string, DnsCacheEntry>
+---@field hosts table<string, ipaddress>
+---@field forwarding boolean
+---@field ingressDefault IngressMode
+---@field ingressInterfaces table<string, IngressMode>
+---@field strictIngress boolean Legacy; true when ingressDefault == "strict"
+---@field defaultTTL integer
+---@field sweepInterval number
+---@field interfaces table<string, netinterface>
+---@field ifaceList netinterface[]
+---@field routes RouteTable
+---@field neighbors NeighborTable
+---@field firewall? Firewall
+---@field dhcpServer? DhcpServer
+---@field dhcpClient? DhcpClient Primary (compat)
+---@field dhcpClients? table<string, DhcpClient>
+---@field dhcpLease? DhcpLease
+---@field nat? Nat
+---@field addresses table<string, ipaddress>
+---@field ownedIps table<ipaddress, string> Reverse of addresses
+---@field udpHandlers table<port, function>
+---@field tcpHandlers table<port, function>
+---@field icmpHandler? function
+---@field onEvent? fun(ev: table)
+---@field onSendFailure? fun(ifaceName: string, packet: ippacket, reason: string)
+---@field counters table<string, StackCounters>
+---@field txWindow table<string, {second: integer, count: integer}>
+---@field reportPeak table<string, integer>
+---@field txq table<string, {control: Fifo, bulk: Fifo, streak: integer}>
+---@field txActive table<string, boolean>
+---@field txIdle table<string, boolean>
+---@field txQueueMax integer
+---@field hardwareStats? fun(): table<string, integer>
+---@field statsBytes boolean
+---@field statsInterval? number
+---@field statsLog fun(line: string)
+---@field statsSince number
+---@field nextStatsAt number
+---@field lastReport StackStats
+---@field log (fun(msg: string): nil | false)
 local Stack = {}
 Stack.__index = Stack
 
 local HOST_FILE = ".host"
 local ingressModes = { strict = true, loose = true, off = true }
-
+---@return macaddress
 local function persistentMAC()
     local computerId = os.getComputerID()
     assert(type(computerId) == "number" and computerId % 1 == 0
@@ -118,14 +253,20 @@ local function persistentMAC()
     return expected
 end
 
+---comment
+---@param opts StackOptions
+---@return IngressMode
+---@return table<string, IngressMode>
 local function parseIngressConfig(opts)
     if opts.ingress == nil then
         return opts.strictIngress == false and "off" or "strict", {}
     end
 
     assert(type(opts.ingress) == "table", "ingress must be a configuration table")
+    ---@type IngressMode
     local default = opts.ingress.default or "strict"
     assert(ingressModes[default], "ingress.default must be strict, loose, or off")
+    ---@type table<string, IngressMode>
     local interfaces = opts.ingress.interfaces or {}
     assert(type(interfaces) == "table", "ingress.interfaces must be a table")
     for name, mode in pairs(interfaces) do
@@ -142,8 +283,11 @@ end
 ---       statsInterval (seconds between stats log lines, 0/nil = off),
 ---       statsLog (function(line), default print), statsBytes (count tx_bytes),
 ---       txQueue (max packets queued per interface and priority, default 64), hardwareStats
+---@param opts? StackOptions
+---@return Stack
 function Stack.new(opts)
     opts = opts or {}
+---@diagnostic disable-next-line: param-type-mismatch
     local self = setmetatable({}, Stack)
     self.ip = opts.ip or "0.0.0.0"
     self.addresses = {}   -- ifaceName => "ip"
@@ -213,13 +357,15 @@ function Stack.new(opts)
     self.statsLog = opts.statsLog or print
     self.statsSince = ipmod.epochSeconds()
     self.nextStatsAt = self.statsSince + (opts.statsInterval or 0)
-    self.lastReport = { interfaces = {}, total = {} }
+    self.lastReport = { interfaces = {}, total = {}, seconds = 0 }
     if opts.log == nil then self.log = print else self.log = opts.log end
     return self
 end
 
 --- Assign an address to an interface. The first address assigned while stack.ip
 --- is still 0.0.0.0 is promoted to the primary alias.
+---@param ifaceName string
+---@param address ipaddress
 function Stack:setAddress(ifaceName, address)
     assert(type(ifaceName) == "string", "ifaceName must be a string")
     assert(ipmod.parse(address), "invalid address: " .. tostring(address))
@@ -230,6 +376,7 @@ function Stack:setAddress(ifaceName, address)
     if self.ip == "0.0.0.0" then self.ip = address end
 end
 
+---@param ifaceName string
 function Stack:clearAddress(ifaceName)
     local old = self.addresses[ifaceName]
     if old then
@@ -238,9 +385,13 @@ function Stack:clearAddress(ifaceName)
     end
 end
 
+---@param ifaceName string
+---@return ipaddress?
 function Stack:getAddress(ifaceName) return self.addresses[ifaceName] end
 
 --- True if address is this machine's (the primary alias or any interface address).
+---@param address ipaddress
+---@return boolean
 function Stack:ownsAddress(address)
     return address == self.ip or self.ownedIps[address] ~= nil
 end
@@ -255,23 +406,34 @@ end
 --   rx_not_for_us rx_unclaimed delivered forwarded closed_port
 --   hairpin_dropped firewall_denied ttl_expired no_route
 --   tx_packets tx_failed tx_bytes (opt-in) tx_peak_pps (packets in the busiest second)
-
+---comment
+---@param ifaceName string
+---@param key string
+---@param n integer?
 function Stack:_count(ifaceName, key, n)
     local c = self.counters[ifaceName]
     if not c then c = {}; self.counters[ifaceName] = c end
+---@diagnostic disable-next-line: no-unknown
     c[key] = (c[key] or 0) + (n or 1)
 end
 
 --- Snapshot: { interfaces = { name = { counter = n } }, total = { counter = n }, seconds = since reset }
+---@return StackStats
 function Stack:stats()
+    --- @type StackStats
     local snapshot = { interfaces = {}, total = {}, seconds = ipmod.epochSeconds() - self.statsSince }
     for name, counters in pairs(self.counters) do
+        ---@type StackCounters
         local copy = {}
+---@diagnostic disable-next-line: no-unknown
         for key, value in pairs(counters) do
+---@diagnostic disable-next-line: no-unknown
             copy[key] = value
             if key == "tx_peak_pps" or key == "tx_queue_peak" then
+---@diagnostic disable-next-line: no-unknown
                 snapshot.total[key] = math.max(snapshot.total[key] or 0, value)
             else
+---@diagnostic disable-next-line: no-unknown
                 snapshot.total[key] = (snapshot.total[key] or 0) + value
             end
         end
@@ -283,16 +445,19 @@ end
 
 --- The mod's own counters (packets it dropped / still has queued), if it exposes them.
 --- Default: cee.dropped() and cee.queued() when they exist; pass opts.hardwareStats to adapt.
+---@return table<string, integer>?
 function Stack:_hardwareStats()
     if self.hardwareStats then
         local ok, result = pcall(self.hardwareStats)
         return ok and type(result) == "table" and result or nil
     end
     if type(cee) ~= "table" then return nil end
+---@diagnostic disable-next-line: no-unknown
     local result
     for _, name in ipairs({ "dropped", "queued" }) do
         if type(cee[name]) == "function" then
             local ok, value = pcall(cee[name])
+---@diagnostic disable-next-line: no-unknown
             if ok then result = result or {}; result[name] = value end
         end
     end
@@ -302,7 +467,7 @@ end
 function Stack:resetStats()
     self.counters, self.txWindow, self.reportPeak = {}, {}, {}
     self.statsSince = ipmod.epochSeconds()
-    self.lastReport = { interfaces = {}, total = {} }
+    self.lastReport = { interfaces = {}, total = {}, seconds = 0 }
 end
 
 local REPORT_ORDER = {
@@ -317,15 +482,21 @@ local REPORT_ORDER = {
 ---   "[stats] radio rx_events=120 forwarded=80 hairpin_dropped=40 tx_packets=80 tx_peak_pps=14"
 --- With previous (an earlier snapshot) the counters are the CHANGE since then, and
 --- tx_peak_pps is the busiest second since the last line instead of the lifetime peak.
+---@param previous? StackStats
+---@param snapshot? StackStats
+---@return string[]
 function Stack:statsLines(previous, snapshot)
     snapshot = snapshot or self:stats()
+    --- @type string[]
     local names = {}
     for name in pairs(snapshot.interfaces) do names[#names + 1] = name end
     table.sort(names)
+    ---@type string[]
     local lines = {}
     for _, name in ipairs(names) do
         local current = snapshot.interfaces[name]
         local before = previous and previous.interfaces[name] or {}
+        ---@type string[]
         local parts = {}
         for _, key in ipairs(REPORT_ORDER) do
             local value = (current[key] or 0) - (before[key] or 0)
@@ -341,6 +512,8 @@ function Stack:statsLines(previous, snapshot)
     return lines
 end
 
+---@param i netinterface
+---@return boolean
 function Stack:addInterface(i)
     if not i then return false end -- e.g. radioFromPeripherals found no radio
     self.interfaces[i.name] = i
@@ -356,6 +529,9 @@ end
 --- Bind a local port. handler(packet, transport, stack, iface) gets every packet
 --- addressed to it. Binding a port that is already taken is an error (it used to
 --- silently replace the old handler); pass replace = true to take it over.
+---@param port port
+---@param handler function
+---@param replace? boolean
 function Stack:bindUDP(port, handler, replace)
     checkPort(port)
     if self.udpHandlers[port] and not replace then
@@ -364,6 +540,9 @@ function Stack:bindUDP(port, handler, replace)
     self.udpHandlers[port] = handler
 end
 
+---@param port port
+---@param handler fun(pck: ippacket, t: tcptransport, s: Stack)
+---@param replace? boolean
 function Stack:bindTCP(port, handler, replace)
     checkPort(port)
     if self.tcpHandlers[port] and not replace then
@@ -372,17 +551,24 @@ function Stack:bindTCP(port, handler, replace)
     self.tcpHandlers[port] = handler
 end
 
+---@param port port
 function Stack:unbindUDP(port) self.udpHandlers[port] = nil end
+---@param port port
 function Stack:unbindTCP(port) self.tcpHandlers[port] = nil end
+---@param handler function
 function Stack:onICMP(handler) self.icmpHandler = handler end
 
 --- Name => address (see net/dns.lua). Blocks, so call it from your own coroutine
 --- (inside host.run), not from a handler. Returns the address or nil + reason.
+---@param name string
+---@param opts? {timeout?: number, server?: ipaddress}
+---@return ipaddress?, string?
 function Stack:resolve(name, opts)
     return require("net.dns").resolve(self, name, opts)
 end
 
 --- A free ephemeral port (not used by UDP or TCP). Bind it right away.
+---@return port
 function Stack:allocPort()
     for _ = 1, 200 do
         local port = math.random(ipmod.EPHEMERAL_FIRST, ipmod.EPHEMERAL_LAST)
@@ -396,6 +582,9 @@ end
 ---   sock:send(destIp, dport, payload [, ttl])
 ---   sock:reply(packet, payload)      -- back to whoever sent packet
 ---   sock:close()
+---@param port? port
+---@param handler? function
+---@return UdpSocket
 function Stack:udp(port, handler)
     port = port or self:allocPort()
     local sock = { stack = self, port = port, handler = handler }
@@ -421,6 +610,9 @@ end
 --- txQueue packets are already waiting). Otherwise it sends directly: true, or
 --- false + reason when the interface reported a failure (an error, or an explicit false
 --- from the hardware API). Failures are counted (tx_failed) and passed to stack.onSendFailure.
+---@param ifaceName string
+---@param packet ippacket
+---@return boolean, string?
 function Stack:output(ifaceName, packet)
     local i = self.interfaces[ifaceName]
     if not i then return false, "Unknown interface " .. tostring(ifaceName) end
@@ -430,11 +622,14 @@ function Stack:output(ifaceName, packet)
 end
 
 -- The actual transmission (may block the calling coroutine for a tick).
+---@param i netinterface
+---@param packet ippacket
+---@return boolean, string?
 function Stack:_transmit(i, packet)
     local ifaceName = i.name
     local ok, err = i:send(packet)
     if ok == false then -- (an interface that returns nothing counts as success)
-        self:_count(ifaceName, "tx_failed")
+        self:_count(ifaceName, "tx_failed", nil)
         self:_log("Send failed on " .. ifaceName .. ": " .. tostring(err))
         if self.onSendFailure then pcall(self.onSendFailure, ifaceName, packet, err) end
         return false, err
@@ -459,6 +654,9 @@ function Stack:_transmit(i, packet)
     return true
 end
 
+---@param i netinterface
+---@param packet ippacket
+---@return boolean, string?
 function Stack:_enqueue(i, packet)
     local name = i.name
     local queue = self.txq[name]
@@ -484,6 +682,8 @@ end
 
 -- Next packet for an interface: control traffic first, but never more than 8 in a row
 -- while bulk data is waiting (a ping flood must not starve everything else).
+---@param name string
+---@return ippacket?
 function Stack:_nextTx(name)
     local queue = self.txq[name]
     if queue.control.n > 0 and not (queue.streak >= 8 and queue.bulk.n > 0) then
@@ -498,6 +698,7 @@ function Stack:_nextTx(name)
 end
 
 -- The sender coroutine of one interface: the only place that waits for the hardware.
+---@param i netinterface
 function Stack:_txLoop(i)
     local name = i.name
     self.txq[name] = { control = newFifo(), bulk = newFifo(), streak = 0 }
@@ -516,6 +717,10 @@ end
 
 --- Originate a packet from this machine.
 --- ttl is optional (defaults to stack.defaultTTL); traceroute uses it.
+---@param destIp ipaddress
+---@param transport anytransport
+---@param ttl? integer
+---@return boolean, string?
 function Stack:send(destIp, transport, ttl)
     if not ipmod.parse(destIp) then return false, "Malformed destination" end
     local ifaceName = self.routes:lookup(destIp)
@@ -530,12 +735,26 @@ end
 
 --- Low-level send. sport is where the answer should go (0 = no reply expected);
 --- normally you send through a socket (stack:udp) instead, which fills it in.
+---@param destIp ipaddress
+---@param dport port
+---@param payload payload
+---@param sport? port
+---@param ttl? integer
+---@return boolean, string?
 function Stack:sendUDP(destIp, dport, payload, sport, ttl)
     return self:send(destIp, {
         protocol = "UDP", sport = sport or 0, dport = dport, payload = payload,
     }, ttl)
 end
 
+---@param destIp ipaddress
+---@param dport port
+---@param packetType "DATA"|"ACK"
+---@param packetId number
+---@param payload payload
+---@param sport? port
+---@param ttl? integer
+---@return boolean, string?
 function Stack:sendTCP(destIp, dport, packetType, packetId, payload, sport, ttl)
     return self:send(destIp, {
         protocol = "TCP", packet_type = packetType, sport = sport or 0, dport = dport,
@@ -544,10 +763,18 @@ function Stack:sendTCP(destIp, dport, packetType, packetId, payload, sport, ttl)
 end
 
 --- Answer a packet from inside a bindUDP handler: swaps the ports.
+---@param packet ippacket
+---@param payload payload
+---@param ttl? integer
+---@return boolean, string?
 function Stack:replyUDP(packet, payload, ttl)
     return self:sendUDP(packet.src, packet.data.sport, payload, packet.data.dport, ttl)
 end
 
+---@param destIp ipaddress
+---@param packetId number
+---@param ttl? integer
+---@return boolean, string?
 function Stack:ping(destIp, packetId, ttl)
     return self:send(destIp, {
         protocol = "ICMP",
@@ -555,6 +782,8 @@ function Stack:ping(destIp, packetId, ttl)
     }, ttl)
 end
 
+---@param original ippacket
+---@param icmpType icmptype
 function Stack:sendICMP(original, icmpType)
     local t = original.data
     -- never answer unknown senders, and never send errors about errors (loops)
@@ -586,7 +815,8 @@ end
 
 -- Input
 
-
+--- @param pck ippacket
+--- @return string
 local function describe(pck)
     local t = pck.data
     local base = pck.src .. " to " .. pck.dest
@@ -599,6 +829,9 @@ local function describe(pck)
     return "ICMP packet from " .. base .. " with type " .. t.payload.type
 end
 
+---@param iface netinterface
+---@param pck ippacket
+---@param expected string?
 function Stack:_spoof(iface, pck, expected)
     self:_count(iface.name, "rx_spoofed")
     self:_log("!!!!!!!!!!!!!!!!!!!!!!!!!!!")
@@ -609,6 +842,8 @@ function Stack:_spoof(iface, pck, expected)
 end
 
 --- Handle one raw packet that arrived on iface.
+---@param iface netinterface
+---@param raw rawpacket
 function Stack:input(iface, raw)
     -- Our own transmission heard back (shared radio channel, loops): ignore it. Checked
     -- before validating, because that is the expensive part.
@@ -627,7 +862,7 @@ function Stack:input(iface, raw)
         self:_log("Error: " .. err)
         return
     end
-
+    if not pck then return end
     local hasIp = pck.src ~= "0.0.0.0"
 
     -- 2. Ingress filtering (IP Spoofing Protection)
@@ -688,6 +923,8 @@ function Stack:input(iface, raw)
     end
 end
 
+---@param pck ippacket
+---@param iface netinterface
 function Stack:_forward(pck, iface)
     -- DHCP clients may only travel as far as their lease says (opt-in: dhcp.enforce_ttl)
     if self.dhcpServer then
@@ -741,6 +978,8 @@ function Stack:_forward(pck, iface)
     self:output(nextHop, pck)
 end
 
+---@param pck ippacket
+---@param iface netinterface
 function Stack:_deliver(pck, iface)
     self:_count(iface.name, "delivered")
     local t = pck.data
@@ -792,9 +1031,12 @@ end
 --- claimed it, or it was a network message no interface wants (another radio channel, a
 --- pin that isn't ours), which is counted as rx_unclaimed and dropped. Only other events
 --- (timers, keys, ...) return false, and those go to stack.onEvent.
+---@param ev table
+---@return boolean
 function Stack:handleEvent(ev)
     for _, i in ipairs(self.ifaceList) do
         local matched, raw, reason = i:receive(ev)
+        ---@cast raw rawpacket
         if matched then
             self:_count(i.name, "rx_events")
             if raw == nil and reason then

@@ -1,0 +1,3 @@
+[submodule "libraries/cc-definitions"]
+	path = libraries/cc-definitions
+	url = https://github.com/CelDaemon/cc-definitions

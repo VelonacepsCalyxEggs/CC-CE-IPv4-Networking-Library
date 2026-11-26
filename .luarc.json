@@ -1,0 +1,42 @@
+{
+    // Disable all Lua's standard library definitions,
+    // definitions specifically for Cobalt are included.
+    "runtime.builtin": {
+        "table.clear": "disable",
+        "debug": "disable",
+        "builtin": "enable",
+        "table": "disable",
+        "os": "disable",
+        "jit.util": "disable",
+        "coroutine": "disable",
+        "basic": "disable",
+        "io": "disable",
+        "utf8": "disable",
+        "package": "disable",
+        "jit": "disable",
+        "jit.profile": "disable",
+        "ffi": "disable",
+        "math": "disable",
+        "table.new": "disable",
+        "string.buffer": "disable",
+        "string": "disable",
+        "bit32": "disable",
+        "bit": "disable"
+    },
+    "runtime.version": "Lua 5.2",
+    "diagnostics.groupFileStatus": {
+        "strong": "Any"
+    },
+    "workspace.library": [
+        "libraries/cc-definitions/library",
+        "libraries/cee-definitions/library",
+        "libraries/net-definitions/library"
+    ],
+    "diagnostics.globals": [
+        "os",
+        "cee",
+        "net_helpers"
+    ],
+    "diagnostics.disable": [
+    ]
+}

@@ -20,21 +20,64 @@
 --   { action = "REVERSE", ip = "10.1.2.10",         reqid = n }  =>  { hostname = "...", ttl = 60, reqid = n }
 --   an unknown name/address answers { error = "NXDOMAIN", reqid = n }
 
+
 local ipmod = require("net.ip")
+
+---@class DnsResolveOptions
+---@field server? ipaddress
+---@field attempts? integer
+---@field timeout? number seconds per attempt
+
+---@class DnsServerOptions
+---@field file? string
+---@field records? table<string, ipaddress>
+---@field ttl? integer
+
+---@class DnsLookupRequest
+---@field action "LOOKUP"
+---@field hostname string
+---@field reqid integer
+
+---@class DnsReverseRequest
+---@field action "REVERSE"
+---@field ip ipaddress
+---@field reqid integer
+
+---@alias DnsRequest DnsLookupRequest|DnsReverseRequest
+
+---@class DnsPositiveAnswer
+---@field reqid integer
+---@field ttl? integer
+---@field ip? ipaddress
+---@field hostname? string
+
+---@class DnsErrorAnswer
+---@field reqid integer
+---@field error string
+
+---@alias DnsAnswer DnsPositiveAnswer|DnsErrorAnswer
+
+---@class DnsCacheEntry
+---@field ip ipaddress
+---@field expires number Seconds (utc)
 
 local dns = { PORT = 53 }
 
 local CACHE_MAX = 64
 local MAX_TTL = 3600
-
+-- TODO: Move this helper into a proper helper API.
+--- Get the current time in seconds since the epoch.
+--- @return number
 local function now()
     if os.epoch then return os.epoch("utc") / 1000 end
     return os.clock()
 end
 
--- Lowercase, strip a trailing dot, and check the name: labels of 1..63 letters,
--- digits and hyphens (not starting/ending with one), at most 253 characters.
--- Returns the normalized name, or nil if it isn't a valid name.
+--- Lowercase, strip a trailing dot, and check the name: labels of 1..63 letters,
+--- digits and hyphens (not starting/ending with one), at most 253 characters.
+--- Returns the normalized name, or nil if it isn't a valid name.
+---@param name string
+---@return string|nil
 function dns.normalize(name)
     if type(name) ~= "string" then return nil end
     name = name:lower()
@@ -51,6 +94,9 @@ end
 
 -- Client
 
+---@param stack Stack
+---@param opts DnsResolveOptions
+---@return ipaddress?
 local function serverFor(stack, opts)
     if opts.server then return opts.server end
     if stack.dnsServer then return stack.dnsServer end
@@ -60,12 +106,19 @@ local function serverFor(stack, opts)
 end
 
 -- One request/answer exchange from a throwaway ephemeral port, retried if lost.
+---@param stack Stack
+---@param server ipaddress
+---@param request DnsRequest
+---@param opts DnsResolveOptions
+---@return DnsAnswer?, string?
 local function query(stack, server, request, opts)
     local sock = stack:udp()
     local reqid = math.random(1, 2147483647)
     request.reqid = reqid
+    --- @type DnsAnswer
     local answer
     sock.handler = function(pck, t)
+        --- @type DnsAnswer
         local p = t.payload
         if pck.src == server and t.sport == dns.PORT and type(p) == "table" and p.reqid == reqid then
             answer = p
@@ -92,14 +145,17 @@ local function query(stack, server, request, opts)
     return answer
 end
 
+---@param answer DnsPositiveAnswer
+---@return integer
 local function ttlOf(answer)
     local ttl = type(answer.ttl) == "number" and answer.ttl or 0
     return math.max(0, math.min(MAX_TTL, ttl))
 end
 
--- Name => address. Returns the address, or nil + reason
--- ("invalid name", "NXDOMAIN", "timeout", "no DNS server configured", ...).
--- opts: server, attempts (3), timeout seconds per attempt (2)
+---@param stack Stack
+---@param name string -- address.
+---@param opts? DnsResolveOptions --server, attempts (3), timeout seconds per attempt (2)
+---@return ipaddress?, string? -- Returns the address, or nil + reason ("invalid name", "NXDOMAIN", "timeout", "no DNS server configured", ...).
 function dns.resolve(stack, name, opts)
     opts = opts or {}
     if type(name) ~= "string" then return nil, "invalid name" end
@@ -116,11 +172,12 @@ function dns.resolve(stack, name, opts)
     local server = serverFor(stack, opts)
     if not server then return nil, "no DNS server configured" end
 
-    local answer, err = query(stack, server, { action = "LOOKUP", hostname = host }, opts)
+    local answer, err = query(stack, server, { action = "LOOKUP", hostname = host, reqid = 0 }, opts)
     if not answer then return nil, err or "timeout" end
     if answer.error then return nil, tostring(answer.error) end
     if not ipmod.parse(answer.ip) then return nil, "bad answer" end
 
+    ---@cast answer DnsPositiveAnswer
     local ttl = ttlOf(answer)
     if ttl > 0 then
         local count = 0
@@ -132,26 +189,38 @@ function dns.resolve(stack, name, opts)
 end
 
 -- Address => name (not cached). Returns the name, or nil + reason.
+---@param stack Stack
+---@param address ipaddress
+---@param opts? DnsResolveOptions
+---@return string?, string?
 function dns.reverse(stack, address, opts)
     opts = opts or {}
     if not ipmod.parse(address) then return nil, "invalid address" end
     local server = serverFor(stack, opts)
     if not server then return nil, "no DNS server configured" end
-    local answer, err = query(stack, server, { action = "REVERSE", ip = address }, opts)
+    local answer, err = query(stack, server, { action = "REVERSE", ip = address, reqid = 0 }, opts)
     if not answer then return nil, err or "timeout" end
     if answer.error then return nil, tostring(answer.error) end
     if not dns.normalize(answer.hostname) then return nil, "bad answer" end
     return answer.hostname
 end
 
---------------------------------------------------
 -- Server
---------------------------------------------------
 
+---@class DnsServer
+---@field stack Stack
+---@field records table<string, ipaddress>
+---@field file? string
+---@field ttl integer
+---@field queries integer
+---@field socket UdpSocket
 local Server = {}
 Server.__index = Server
 
 -- Add or change a record. Returns true, or false + reason. Saved if a file is set.
+---@param name string
+---@param address ipaddress
+---@return boolean, string?
 function Server:add(name, address)
     local host = dns.normalize(name)
     if not host then return false, "invalid name" end
@@ -161,6 +230,8 @@ function Server:add(name, address)
     return true
 end
 
+---@param name string
+---@return boolean
 function Server:remove(name)
     local host = dns.normalize(name)
     if not host or not self.records[host] then return false end
@@ -170,7 +241,10 @@ function Server:remove(name)
 end
 
 -- The name for an address (the alphabetically first one if several share it).
+---@param address ipaddress
+---@return string?
 function Server:nameOf(address)
+    ---@type string?
     local best
     for name, recordAddress in pairs(self.records) do
         if recordAddress == address and (not best or name < best) then best = name end
@@ -184,11 +258,15 @@ function Server:save()
 end
 
 -- Start answering on port 53 of stack. opts: file, records, ttl.
+---@param stack Stack
+---@param opts? DnsServerOptions
+---@return DnsServer
 function dns.server(stack, opts)
     opts = opts or {}
     local self = setmetatable({
         stack = stack, records = {}, file = opts.file,
         ttl = opts.ttl or 60, queries = 0,
+---@diagnostic disable-next-line: param-type-mismatch
     }, Server)
     assert(type(self.ttl) == "number" and self.ttl >= 0 and self.ttl <= MAX_TTL,
         "dns ttl must be 0.." .. MAX_TTL)
@@ -197,7 +275,13 @@ function dns.server(stack, opts)
     local initial = opts.records or {}
     if self.file then
         local data = require("net.config").load(self.file, { records = initial })
-        initial = type(data.records) == "table" and data.records or {}
+        local records = data.records
+        if type(records) == "table" then
+            ---@cast records table<string, ipaddress>
+            initial = records
+        else
+            initial = {}
+        end
     end
     for name, address in pairs(initial) do
         local host = dns.normalize(name)
@@ -209,8 +293,10 @@ function dns.server(stack, opts)
     end
 
     self.socket = stack:udp(dns.PORT, function(packet, transport)
+        ---@type DnsRequest
         local request = transport.payload
         if type(request) ~= "table" or type(request.reqid) ~= "number" then return end
+        --- @type DnsAnswer
         local reply
         if request.action == "LOOKUP" then
             local host = dns.normalize(request.hostname)

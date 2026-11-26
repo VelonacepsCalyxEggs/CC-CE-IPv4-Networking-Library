@@ -15,7 +15,53 @@
 --   timeouts  = { udp = 60, tcp = 600, icmp = 10 }   seconds
 
 local ipmod = require("net.ip")
+---@class NatForwardRule
+---@field proto "TCP"|"UDP"
+---@field public_port port
+---@field lan_ip ipaddress
+---@field lan_port port
 
+---@class NatTimeouts
+---@field udp? number
+---@field tcp? number
+---@field icmp? number
+
+---@class NatConfig
+---@field enabled boolean
+---@field lan string[]
+---@field wan string
+---@field public_ip? ipaddress
+---@field timeouts? NatTimeouts
+---@field max_flows? integer
+---@field forwards? NatForwardRule[]
+
+---@class NatFlow
+---@field proto "TCP"|"UDP"|"ICMP"
+---@field lanIp ipaddress
+---@field lanPort port
+---@field wanIp ipaddress
+---@field wanPort port
+---@field remoteIp ipaddress
+---@field remotePort port
+---@field origIcmpId? number Present on ICMP flows; the client's original packet_id
+---@field expires number Seconds (utc)
+---@field outKey string flowsOut key
+---@field inKey string flowsIn key
+---@field forwarded? boolean true when created from a forwards rule
+
+---@class Nat
+---@field stack Stack
+---@field wan string
+---@field lan table<string, boolean>
+---@field publicIp? ipaddress
+---@field maxFlows integer
+---@field timeouts NatTimeouts
+---@field flowsOut table<string, NatFlow>
+---@field flowsIn table<string, NatFlow>
+---@field usedPorts table<string, boolean> "PROTO|port" reservations (incl. forwards)
+---@field nextPort  table<"UDP"|"TCP"|"ICMP", integer>
+---@field nextIcmpId integer
+---@field forwards table<string, NatForwardRule> keyed "PROTO|public_port"
 local Nat = {}
 Nat.__index = Nat
 
@@ -24,6 +70,9 @@ local function now()
     return os.clock()
 end
 
+---@param stack Stack
+---@param config NatConfig
+---@return Nat
 function Nat.new(stack, config)
     assert(type(config) == "table", "nat config must be a table")
     assert(type(config.wan) == "string", "nat.wan must be an interface name")
@@ -41,6 +90,7 @@ function Nat.new(stack, config)
         usedPorts = {},
         nextPort = { UDP = 32768, TCP = 32768 },
         nextIcmpId = 1024,
+---@diagnostic disable-next-line: param-type-mismatch
     }, Nat)
     for _, name in ipairs(config.lan) do self.lan[name] = true end
     assert(not self.lan[config.wan], "nat.wan must not also be a nat.lan interface")
@@ -53,6 +103,7 @@ function Nat.new(stack, config)
         assert(ipmod.parse(rule.lan_ip), "nat.forwards[*].lan_ip must be an address")
         assert(type(rule.lan_port) == "number" and rule.lan_port >= 1 and rule.lan_port <= 65535,
             "nat.forwards[*].lan_port must be 1..65535")
+        --- @type string
         local key = rule.proto .. "|" .. rule.public_port
         assert(not self.forwards[key], "duplicate nat.forwards entry: " .. key)
         self.forwards[key] = rule
@@ -62,9 +113,14 @@ function Nat.new(stack, config)
     return self
 end
 
+---@param name string
+---@return boolean
 function Nat:isWanIface(name) return name == self.wan end
+---@param name string
+---@return boolean
 function Nat:isLanIface(name) return self.lan[name] == true end
 
+---@return ipaddress
 function Nat:_publicIp()
     if self.publicIp then return self.publicIp end
     local ip = self.stack:getAddress(self.wan)
@@ -74,14 +130,30 @@ function Nat:_publicIp()
     return ip
 end
 
+---comment
+---@param proto string
+---@param lip ipaddress
+---@param lport port
+---@param rip ipaddress
+---@param rport port
+---@return string
 local function keyOut(proto, lip, lport, rip, rport)
     return proto .. "|" .. lip .. "|" .. tostring(lport) .. "|" .. rip .. "|" .. tostring(rport)
 end
+---comment
+---@param proto string
+---@param wport port
+---@param rip ipaddress
+---@param rport port
+---@return string
 local function keyIn(proto, wport, rip, rport)
     return proto .. "|" .. tostring(wport) .. "|" .. rip .. "|" .. tostring(rport)
 end
 
+---@param proto "ICMP"|"TCP"|"UDP"
+---@return port?
 function Nat:_allocateWanPort(proto)
+    ---@type integer
     local cursor = self.nextPort[proto] or 32768
     for _ = 1, 16384 do
         cursor = cursor + 1
@@ -94,6 +166,7 @@ function Nat:_allocateWanPort(proto)
     return nil
 end
 
+---@return port?
 function Nat:_allocateIcmpId()
     for _ = 1, 16384 do
         self.nextIcmpId = self.nextIcmpId + 1
@@ -105,6 +178,7 @@ function Nat:_allocateIcmpId()
     return nil
 end
 
+---@param flow NatFlow
 function Nat:_expireFlow(flow)
     if flow.outKey then self.flowsOut[flow.outKey] = nil end
     if flow.inKey  then self.flowsIn[flow.inKey]  = nil end
@@ -120,6 +194,8 @@ end
 
 -- Called from Stack:_forward for LAN => WAN traffic. Returns true on success,
 -- false when the flow table is full (caller counts nat_no_port and drops).
+---@param pck ippacket
+---@return boolean
 function Nat:translateOut(pck)
     local proto = pck.data.protocol
     if proto ~= "UDP" and proto ~= "TCP" and proto ~= "ICMP" then return true end
@@ -173,6 +249,8 @@ end
 
 -- Called from Stack:input (via handleReturn) and Stack:_forward for WAN traffic.
 -- Only packets addressed to public_ip are translated; everything else passes.
+---@param pck ippacket
+---@return boolean
 function Nat:translateIn(pck)
     if pck.dest ~= self:_publicIp() then return true end
     local proto = pck.data.protocol
@@ -216,7 +294,10 @@ end
 
 -- Called from Stack:input for packets addressed to one of our IPs, before delivery.
 -- If the packet is a return flow on the WAN interface, translate and forward it.
-function Nat:handleReturn(pck, iface)
+---@param pck ippacket
+---@param iface netinterface
+---@return boolean
+ function Nat:handleReturn(pck, iface)
     if not self:isWanIface(iface.name) then return false end
     local proto = pck.data.protocol
     if proto ~= "UDP" and proto ~= "TCP" and proto ~= "ICMP" then return false end
@@ -225,7 +306,7 @@ function Nat:handleReturn(pck, iface)
     end
     local savedDest = pck.dest
     local savedDport = pck.data.dport
-    local savedId = proto == "ICMP" and pck.data.payload.packet_id
+    local savedId = proto == "ICMP" and pck.data.payload.packet_id or nil
     if not self:translateIn(pck) then return false end
     local nextHop = self.stack.routes:lookup(pck.dest)
     if not nextHop or not self:isLanIface(nextHop) then
@@ -244,6 +325,9 @@ function Nat:handleReturn(pck, iface)
     return true
 end
 
+---@param proto "TCP"|"UDP"|"ICMP"
+---@param publicPort port
+---@return NatForwardRule?
 function Nat:_findForward(proto, publicPort)
     return self.forwards[proto .. "|" .. publicPort]
 end

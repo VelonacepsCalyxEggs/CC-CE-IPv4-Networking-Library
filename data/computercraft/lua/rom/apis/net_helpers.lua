@@ -1,3 +1,4 @@
+---@diagnostic disable: cast-local-type
 -- local valueOptions = {
 --   ["--from"] = { name = "from", type = "hardpin", list = true, example = "[1,2,3]" },
 --   ["--to"] = { name = "to", type = "hardpin", example = "3" },
@@ -9,34 +10,68 @@
 --   ["--dport"] = { name = "dport", type = "port", example = "8080" },
 --   ["--file"] = { name = "file", type = "string", example = "example.txt" }
 -- }
+
+
+---@alias ValueOptionType
+---| "hardpin"
+---| "number"
+---| "ip"
+---| "protocol"
+---| "port"
+---| "string"
+
+---@class ValueOption
+---@field name string
+---@field type ValueOptionType
+---@field list? boolean
+---@field example? string|number|number[]
+
+---@alias ValidatedValue string|number|number[]|nil
+
+---@class NetHelpers
+net_helpers = {}
+
 -- TODO: Allow for ordered options by how they are structured in the passed valueOptions.
-function getOptFromArgsObject(args, valueOptions, programName, startIndex)
+
+---@param args string[]
+---@param valueOptions table<string, ValueOption>
+---@param programName string
+---@param startIndex? integer
+---@return table<string, ValidatedValue>
+function net_helpers.GetOptFromArgsObject(args, valueOptions, programName, startIndex)
     if args[1] == "--help" or #args == 0 then
-        error(createUsageFromValueOptions(programName, valueOptions), 0)
+        error(net_helpers.CreateUsageFromValueOptions(programName, valueOptions), 0)
     end
+    ---@type table<string, ValidatedValue>
     local options = {}
     local index = startIndex or 1
     while index <= #args do
         local opt = valueOptions[args[index]]
         local value = args[index + 1]
-        if not opt or not value then error("invalid option near " .. args[index] .. "\n" .. createUsageFromValueOptions(programName, valueOptions), 0) end
+        if not opt or not value then error("invalid option near " .. args[index] .. "\n" .. net_helpers.CreateUsageFromValueOptions(programName, valueOptions), 0) end
         if options[opt.name] then error("option repeated: " .. args[index], 0) end
-        local validatedOpt = validateOption(opt, value)
+        local validatedOpt = net_helpers.ValidateOption(opt, value)
         options[opt.name] = validatedOpt
         index = index + 2
     end
     return options
 end
 
-function createUsageFromValueOptions(programName, valueOptions)
+---comment
+---@param programName string
+---@param valueOptions ValueOption[]
+---@return string
+function net_helpers.CreateUsageFromValueOptions(programName, valueOptions)
     local usage = "Usage: " .. programName .. " [options]\n"
     for _, opt in pairs(valueOptions) do
         usage = usage .. string.format("  --%-10s %s (e.g., %s)\n", opt.name, opt.type, opt.example)
     end
     return usage
 end
-
-function validateOption(opt, value)
+---@param opt ValueOption
+---@param value string
+---@return ValidatedValue
+function net_helpers.ValidateOption(opt, value)
   if not opt.name or not opt.type then
     error("invalid value option: " .. textutils.serialize(opt), 0)
   end
@@ -103,5 +138,8 @@ function validateOption(opt, value)
   else
     error("unknown option type: " .. tostring(opt.type), 0)
   end
+---@diagnostic disable-next-line: return-type-mismatch
   return value
 end
+
+return net_helpers

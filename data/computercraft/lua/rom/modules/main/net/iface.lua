@@ -16,6 +16,7 @@ local iface = {}
 -- result counts as success: a busy hub can still drop a packet silently. What this
 -- does catch: errors, and an explicit false if the API ever starts returning one.
 -- (Stack:stats() shows how much was sent and how bursty it was.)
+--- @param fn function
 local function transmit(fn, ...)
     local ok, result, reason = pcall(fn, ...)
     if not ok then return false, tostring(result) end
@@ -27,6 +28,11 @@ end
 -- forwarded back out of the same interface.
 
 -- Wired interface on a CEE hub pin. opts.hairpin = false forbids hairpin forwarding.
+---@param name string
+---@param hubId integer
+---@param pin integer
+---@param opts? ifaceoptions
+---@return wiredinterface
 function iface.wired(name, hubId, pin, opts)
     opts = opts or {}
     return {
@@ -48,6 +54,10 @@ end
 
 -- Single pin interface for machines WITHOUT a data hub.
 -- One pin carries both rx and tx, usually pin 1.
+---@param name string
+---@param pin? integer
+---@param opts? ifaceoptions
+---@return pininterface
 function iface.pin(name, pin, opts)
     opts = opts or {}
     return {
@@ -74,6 +84,10 @@ end
 --   hairpin    true = forward packets back out of this radio (a repeater). Default
 --              false: the medium is shared, so everybody in range already heard the
 --              packet, and re-sending it only doubles the load (or starts a loop).
+---@param name string
+---@param radio any
+---@param opts? radiooptions
+---@return radiointerface
 function iface.radio(name, radio, opts)
     opts = opts or {}
     return {
@@ -100,6 +114,12 @@ end
 --   router (on a hub):  { hubId, pin }
 --   client (no hub):    whatever your client's radio is attached to (e.g. a pin number)
 -- opts (optional): hairpin, filter (see iface.radio); channel is filled in for you.
+---@param name string
+---@param location cee.hub.claim_info | integer
+---@param channel integer
+---@param level integer
+---@param opts? radarifaceFromPeripheralOpts
+---@return radiointerface?
 function iface.radioFromPeripherals(name, location, channel, level, opts)
     opts = opts or {}
     local isHub = type(location) == "table" and #location == 2

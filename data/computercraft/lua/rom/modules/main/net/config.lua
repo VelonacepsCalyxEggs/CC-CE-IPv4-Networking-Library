@@ -1,3 +1,4 @@
+---@diagnostic disable: no-unknown
 local config = {}
 -- There is no god in this function.
 local function indentJSON(json)
@@ -7,7 +8,7 @@ local function indentJSON(json)
     local escaped = false
 
     local function newline()
-        output[#output + 1] = "\n" .. string.rep("  ", depth)
+        output[#output + 1] = "\n" .. string.rep("  ", depth, "")
     end
 
     for index = 1, #json do
@@ -33,7 +34,7 @@ local function indentJSON(json)
             depth = depth - 1
             local opening = char == "}" and "{" or "["
             if json:sub(index - 1, index - 1) ~= opening then
-                output[#output + 1] = "\n" .. string.rep("  ", depth)
+                output[#output + 1] = "\n" .. string.rep("  ", depth, "")
             end
             output[#output + 1] = char
         elseif char == "," then
@@ -52,6 +53,7 @@ end
 function config.load(path, defaults)
     if fs.exists(path) then
         local f = fs.open(path, "r")
+---@diagnostic disable-next-line: param-type-mismatch
         local data = textutils.unserialiseJSON(f.readAll())
         f.close()
         if type(data) == "table" then

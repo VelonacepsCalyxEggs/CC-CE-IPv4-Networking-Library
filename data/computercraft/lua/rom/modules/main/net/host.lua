@@ -10,6 +10,22 @@ local iface = require("net.iface")
 local Stack = require("net.stack")
 
 local unpack = table.unpack or unpack
+---@class HostRadioOptions
+---@field location any
+---@field channel? integer
+---@field rf? any
+---@field hairpin? boolean
+---@field filter? radiofilter
+
+---@class HostOptions
+---@field ip? ipaddress
+---@field dhcp? boolean|{timeout?: number}
+---@field dns? ipaddress
+---@field pin? integer|false
+---@field radio? HostRadioOptions
+---@field hostname? string
+---@field verbose? boolean
+---@field addresses? table<string, ipaddress>
 local host = {}
 
 -- opts:
@@ -22,6 +38,8 @@ local host = {}
 --   radio     optional { location=, tx_channel=, rx_channel=, rf= }
 --   hostname  optional
 --   verbose   true = print every packet the stack handles
+---@param opts HostOptions
+---@return Stack
 function host.new(opts)
     local wantsDHCP = type(opts) == "table"
         and (opts.dhcp == true or type(opts.dhcp) == "table")
@@ -37,6 +55,7 @@ function host.new(opts)
         dns = opts.dns,
         forwarding = false,
         strictIngress = false,
+---@diagnostic disable-next-line: assign-type-mismatch
         log = opts.verbose and print or false,
     })
     if opts.pin ~= false then
@@ -47,7 +66,7 @@ function host.new(opts)
               -- TODO: Unify the radio interface options... maybe write default channels into .host?
                 if opts.radio then
                   local radio = iface.radioFromPeripherals(
-                      "radio", opts.pin or 1, opts.radio.tx_channel, opts.radio.rf)
+                      "radio", opts.pin or 1, opts.radio.channel, opts.radio.rf)
                   if radio then stack:addInterface(radio) else print("No radio found, continuing without it.") end
                 else
                   local radio = iface.radioFromPeripherals("radio", opts.pin or 1, 4212, 32)
@@ -82,6 +101,8 @@ end
 
 -- Run the stack next to your own functions. Returns when ANY of them ends.
 -- A DHCP lease is handed back on the way out (normal end or Ctrl+T).
+---@param stack Stack
+---@param ... fun()
 function host.run(stack, ...)
     local fns = { function() stack:run() end, ... }
     local ok, err = pcall(parallel.waitForAny, unpack(fns))

@@ -1,7 +1,8 @@
+---@diagnostic disable: no-unknown
 -- Address helpers, packet building and strict packet validation.
 -- validate() returns a *sanitized copy* of the packet containing only known
 -- fields, so packets can no longer smuggle in additional fields.
-
+---@class Ip
 local ip = {}
 
 -- ICMP types
@@ -22,6 +23,7 @@ ip.MAX_PAYLOAD_SIZE = 16384
 ip.EPHEMERAL_FIRST = 49152
 ip.EPHEMERAL_LAST = 65535
 
+---@diagnostic disable-next-line: missing-parameter
 math.randomseed(os.epoch and os.epoch("utc") or os.time())
 
 -- Wall-clock seconds (used for statistics and lease timing).
@@ -34,6 +36,8 @@ end
 
 -- "10.1.1.1" => 32-bit number, or nil if malformed.
 -- decided to semi-enforce the ips to the 0-255 range.
+---@param str string | ipaddress
+---@return number|nil
 function ip.parse(str)
     if type(str) ~= "string" then return nil end
     local a, b, c, d = str:match("^(%d+)%.(%d+)%.(%d+)%.(%d+)$")
@@ -49,6 +53,8 @@ function ip.parse(str)
 end
 
 -- 32-bit number => "10.1.1.1"
+---@param n number
+---@return ipaddress
 function ip.tostring(n)
     return string.format("%d.%d.%d.%d",
         math.floor(n / 16777216) % 256,
@@ -58,22 +64,31 @@ function ip.tostring(n)
 end
 
 -- "10.1.1.0/24" => network number, prefix length (or nil)
+---@param cidr cidr
+---@return number|nil
+---@return number|nil, number|nil
 function ip.parseCIDR(cidr)
     if type(cidr) ~= "string" then return nil end
     local addr, len = cidr:match("^([%d%.]+)/(%d+)$")
     local n = ip.parse(addr)
+---@diagnostic disable-next-line: cast-local-type
     len = tonumber(len)
     if not n or len > 32 then return nil end
     return n, len
 end
 
 -- Is addr (number) inside net/prefix? arithmetic, no bit library thankfully.
+---@param addr integer
+---@param net number
+---@param prefix number
+---@return boolean
 function ip.inSubnet(addr, net, prefix)
     local shift = 2 ^ (32 - prefix)
     return math.floor(addr / shift) == math.floor(net / shift)
 end
 
 -- Random locally-administered unicast MAC (seeded, never multicast).
+---@return macaddress
 function ip.generateMAC()
     local bytes = {}
     for i = 1, 6 do
@@ -86,6 +101,8 @@ function ip.generateMAC()
     return table.concat(bytes, ":")
 end
 
+---@param mac macaddress
+---@return boolean
 function ip.validMAC(mac)
     return type(mac) == "string"
         and mac:match("^%x%x:%x%x:%x%x:%x%x:%x%x:%x%x$") ~= nil
@@ -94,6 +111,11 @@ end
 -- Packets
 
 -- Build an IP packet around a layer-4 table. (mac is set by the sender.)
+---@param src ipaddress
+---@param dest ipaddress
+---@param transport anytransport
+---@param ttl number
+---@return ippacket
 function ip.newPacket(src, dest, transport, ttl)
     return {
         src = src,
@@ -121,6 +143,8 @@ local function payloadOk(p)
 end
 
 -- Returns a clean layer-4 table, or nil + error.
+---@param t anytransport
+---@return anytransport | nil, string | nil
 local function sanitizeTransport(t)
     if t.protocol == "TCP" then
         if t.packet_type ~= "DATA" and t.packet_type ~= "ACK" then
@@ -174,6 +198,10 @@ local function sanitizeTransport(t)
 end
 
 -- Validates a packet (duh)
+---@param packet ippacket
+---@return boolean
+---@return string?
+---@return ippacket?
 function ip.validate(packet)
     if type(packet) ~= "table" then
         return false, "IP packet is not a table"
@@ -219,64 +247,3 @@ function ip.validate(packet)
 end
 
 return ip
--- Just a model I keep around, because I live in C#, also I have dimensia.
--- I should probably make an easier way to inspect them for people who hopefully
--- will be using this, like a helper that generates an example packet for each layer.
--- Layer 2 - CEE
--- IP Layer (layer 3)
--- local IPPacket = {
---     mac = "cc:11:11:11:11",
---     src = "1.1.1.1",
---     dest = "2.2.2.2",
---     protocol = "IP",
---     ttl = 64,          -- Time to live
---     data = {} -- where layer 4 lives
--- }
--- Transport Layer (layer 4)
--- local tcpPacket = {
---     protocol = "TCP",
---     packet_type = "DATA", -- Can be "DATA" or "ACK"
---     sport = 51234, -- source port: where the reply goes (a client picks a free ephemeral one)
---     dport = 42,    -- destination port: which service on the destination machine, e.g. DNS, HTTP, etc.
---     packet_id = 1,     -- A random or sequential number
---     payload = {} -- table to hold the actual data eg { "Hello World!" }  or anything more complex
--- }
--- local udpPacket = {
---     src = "1.1.1.1",
---     dest = "2.2.2.2",
---     protocol = "UDP",
---     sport = 51234, -- 0 = "no reply expected"
---     dport = 42,
---     payload = {} -- table to hold the actual data eg { "Hello World!" }  or anything more complex
--- }
--- local icmpPacket = {
---     protocol = "ICMP",
---     payload = {
---         type = 0, -- Type 0 = Echo reply, Type 1 = Echo request, Type 3 = Destination Unreachable, Type 4 = Time Exceeded, Type 5 = Table full (new)
---         original_dest = pck.dest, -- Tells the sender which IP failed
---         original_protocol = "UDP", original_sport = 51234, original_dport = 42 -- ...and which flow (errors only)
---     }
--- }
--- DNS packets are derived from UDP packets.
--- local dnsPacketRequest = {
---     protocol = "UDP",
---     sport = 51234, dport = 53, -- DNS uses port 53; the client's own port is where the answer comes back.
---     payload = {
---         action = "LOOKUP",
---         hostname = "www.funckenobi42.space"
---         reqid = 1234 -- a number to differnciate the response
---     }
--- }
--- local dnsPacketResponse = {
---     protocol = "UDP",
---     sport = 53, dport = 51234, -- the answer swaps the ports
---     payload = {
---         ip = "95.31.138.156", -- Responds with IP (if lookup was done)
---         ttl = 60,             -- seconds the answer may be cached
---         reqid = 1234          -- unknown names answer { error = "NXDOMAIN", reqid = 1234 }
---     }
--- }
--- Reverse lookup (address => name): { action = "REVERSE", ip = "10.1.2.10", reqid = 1 }
---   answers { hostname = "alpha.local", ttl = 60, reqid = 1 }. See net/dns.lua.
--- 5th layer is the payload.
--- local dhcpPacketRequest

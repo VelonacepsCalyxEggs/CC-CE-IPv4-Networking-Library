@@ -15,7 +15,34 @@
 -- TODO
 -- Probably remake this to follow more hybrid iptables like rules instead of ufw like rules.
 local ip = require("net.ip")
+---@alias FirewallAction "allow"|"deny"
 
+---@class FirewallRule
+---@field from? string Interface name
+---@field to? string
+---@field protocol? "TCP"|"UDP"|"ICMP"
+---@field action FirewallAction
+---@field sport? port
+---@field dport? port
+---@field port? port
+---@field cidr? cidr
+
+---@class CompiledFirewallRule
+---@field action FirewallAction
+---@field protocol l4protocol|"all"
+---@field dport port
+---@field sport port
+
+---@class RouteConfig
+---@field policy "whitelist"|"blacklist"
+---@field rules FirewallRule[]
+
+---@class FirewallConfig
+---@field enabled boolean
+---@field routes? table<cidr,RouteConfig>
+
+---@class Firewall
+---@field policies table<string,RouteConfig>
 local firewall = {}
 firewall.__index = firewall
 
@@ -27,16 +54,19 @@ local function routeKey(cidr)
     return ip.tostring(network) .. "/" .. prefix
 end
 
+---@param routes RouteTable
+---@param config FirewallConfig
+---@return Firewall
 function firewall.new(routes, config)
     assert(type(config) == "table", "Firewall configuration must be a table")
     local configuredRoutes = config.routes or {}
     assert(type(configuredRoutes) == "table", "firewall.routes must be a table")
-
+    ---@type table<string, boolean>
     local knownRoutes = {}
     for _, route in ipairs(routes.list) do
         knownRoutes[ip.tostring(route.net) .. "/" .. route.prefix] = true
     end
-
+    ---@type table<string,RouteConfig>
     local policies = {}
     for cidr, routeConfig in pairs(configuredRoutes) do
         local key = routeKey(cidr)
@@ -45,7 +75,7 @@ function firewall.new(routes, config)
         assert(routeConfig.policy == "whitelist" or routeConfig.policy == "blacklist",
             "Firewall policy for " .. key .. " must be whitelist or blacklist")
         assert(type(routeConfig.rules or {}) == "table", "Firewall rules for " .. key .. " must be a list")
-
+        ---@type CompiledFirewallRule[]
         local rules = {}
         for index, rule in ipairs(routeConfig.rules or {}) do
             assert(type(rule) == "table", "Firewall rule " .. index .. " for " .. key .. " must be a table")
@@ -65,6 +95,7 @@ function firewall.new(routes, config)
             rules[#rules + 1] = {
                 action = rule.action,
                 protocol = protocol,
+---@diagnostic disable-next-line: assign-type-mismatch
                 dport = dport,
                 sport = rule.sport,
             }
@@ -73,10 +104,15 @@ function firewall.new(routes, config)
         policies[key] = { policy = routeConfig.policy, rules = rules }
     end
 
+---@diagnostic disable-next-line: param-type-mismatch
     return setmetatable({ policies = policies }, firewall)
 end
 
+---@param packet ippacket
+---@param route? Route
+---@return boolean
 function firewall:allows(packet, route)
+    if not route then return true end
     local key = ip.tostring(route.net) .. "/" .. route.prefix
     local policy = self.policies[key]
     if not policy then return true end

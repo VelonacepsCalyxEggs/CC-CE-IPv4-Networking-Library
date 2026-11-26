@@ -1,5 +1,111 @@
 local ip = require("net.ip")
+---@class DhcpServerConfig
+---@field enabled? boolean
+---@field subnet? cidr
+---@field start_ip? ipaddress
+---@field end_ip? ipaddress
+---@field pool? "routes"
+---@field gateway? ipaddress
+---@field dns? ipaddress
+---@field ttl? integer
+---@field lease_time? integer
+---@field excluded_ips? ipaddress[]
+---@field interfaces? string[]
+---@field max_leases? integer
+---@field max_pending_offers? integer
+---@field enforce_ttl? boolean
+---@field max_route_candidates? integer
 
+---@class DhcpClientOptions
+---@field timeout? number
+---@field iface? string
+
+---@class DhcpCandidate
+---@field ip ipaddress
+---@field n integer Numeric form, for sorting
+---@field subnet cidr
+
+---@class DhcpLease
+---@field action "OFFER"|"ACK"|"NAK"
+---@field xid number|string
+---@field yiaddr ipaddress
+---@field server_id ipaddress
+---@field lease_time integer
+---@field subnet cidr
+---@field gateway ipaddress
+---@field dns ipaddress
+---@field ttl integer
+
+---@class DhcpServerLease
+---@field ip ipaddress
+---@field subnet cidr
+---@field iface string
+---@field expires number
+---@field pending? boolean
+
+---@class DhcpMessage
+---@field action "DISCOVER"|"OFFER"|"REQUEST"|"ACK"|"NAK"|"RELEASE"
+---@field xid number|string
+---@field yiaddr? ipaddress
+---@field server_id? ipaddress
+---@field requested_ip? ipaddress
+---@field lease_time? integer
+---@field subnet? cidr
+---@field gateway? ipaddress
+---@field dns? ipaddress
+---@field ttl? integer
+
+---@class DhcpRequest
+---@field action "DISCOVER"|"REQUEST"|"RELEASE"
+---@field xid number|string
+---@field server_id? ipaddress
+---@field requested_ip? ipaddress
+
+---@class DhcpResponse
+---@field action "OFFER"|"ACK"|"NAK"
+---@field xid number|string
+---@field yiaddr? ipaddress
+---@field server_id? ipaddress
+---@field lease_time? integer
+---@field subnet? cidr
+---@field gateway? ipaddress
+---@field dns? ipaddress
+---@field ttl? integer
+
+---@class DhcpClient
+---@field stack Stack
+---@field xid integer
+---@field initial boolean true = still discovering (OFFER expected)
+---@field acquired boolean
+---@field baseTTL integer Stack's default TTL before the lease overrode it
+---@field timer? number
+---@field lease? DhcpResponse
+---@field leaseExpires? number
+---@field server_id? ipaddress
+---@field offered_ip? ipaddress
+---@field _schedule fun(self: DhcpClient, delay: number)
+---@field _discover fun(self: DhcpClient): boolean, string?
+---@field _request fun(self: DhcpClient): boolean, string?
+---@field renew fun(self: DhcpClient)
+
+---@class DhcpServer
+---@field stack Stack
+---@field routePool boolean
+---@field maxRouteCandidates integer
+---@field excludedIps table<ipaddress, boolean>
+---@field allowedIfaces? table<string, boolean>
+---@field first? integer
+---@field last? integer
+---@field subnet? cidr
+---@field gateway ipaddress
+---@field dns ipaddress
+---@field maxLeases integer
+---@field maxPending integer
+---@field leaseTime integer
+---@field ttl integer
+---@field enforceTTL boolean
+---@field leases table<macaddress, DhcpServerLease>
+---@field cache table<string, {version: integer, list: DhcpCandidate[]}>
 local dhcp = {
     BROADCAST = "255.255.255.255",
     SERVER_PORT = 67,
@@ -30,14 +136,20 @@ end
 --   enforce_ttl                true = also clamp the TTL of packets FROM leased
 --                              addresses when this router forwards them (a client
 --                              can't be trusted to keep to its lease); default false
+---@param stack Stack
+---@param config DhcpServerConfig
+---@return DhcpServer
 function dhcp.newServer(stack, config)
     assert(type(config) == "table", "DHCP server configuration must be a table")
     local routePool = config.pool == "routes"
+---@diagnostic disable-next-line: no-unknown
     local first, last, network, prefix
     if not routePool then
         first = ip.parse(config.start_ip)
         last = ip.parse(config.end_ip)
         network, prefix = ip.parseCIDR(config.subnet)
+        assert(first ~= nil and last ~= nil and network ~= nil and prefix ~= nil,
+            "Invalid DHCP address pool or subnet")
         assert(first and last and first <= last, "Invalid DHCP address pool")
         assert(network and prefix < 31, "Invalid DHCP subnet")
 
@@ -63,12 +175,14 @@ function dhcp.newServer(stack, config)
 
     local maxRouteCandidates = config.max_route_candidates or 4096
     assert(integer(maxRouteCandidates, 1, 4096), "max_route_candidates must be 1..4096")
+    ---@type table<ipaddress, boolean>
     local excludedIps = {}
     for _, address in ipairs(config.excluded_ips or {}) do
         assert(ip.parse(address), "Invalid DHCP excluded IP: " .. tostring(address))
         excludedIps[address] = true
     end
 
+    ---@type table<string, boolean>?
     local allowedIfaces
     if config.interfaces ~= nil then
         assert(type(config.interfaces) == "table", "dhcp.interfaces must be a list of interface names")
@@ -121,6 +235,9 @@ end
 
 -- The TTL a packet from address may carry, if it belongs to a confirmed lease
 -- and enforcement is on (nil = no limit).
+---comment
+---@param address ipaddress
+---@return integer | nil
 function dhcp:ttlCap(address)
     if not self.enforceTTL then return nil end
     for _, lease in pairs(self.leases) do
@@ -136,6 +253,9 @@ function dhcp:_expire()
     end
 end
 
+---@param address ipaddress
+---@param exceptMac macaddress
+---@return boolean
 function dhcp:_inUse(address, exceptMac)
     for mac, lease in pairs(self.leases) do
         if mac ~= exceptMac and lease.ip == address then return true end
@@ -143,6 +263,9 @@ function dhcp:_inUse(address, exceptMac)
     return false
 end
 
+---@param address ipaddress
+---@param exceptMac macaddress
+---@return boolean
 function dhcp:_neighborInUse(address, exceptMac)
     local current = os.epoch and os.epoch("local")
     for mac, entry in pairs(self.stack.neighbors.entries) do
@@ -156,8 +279,12 @@ end
 
 -- Every address that is leased or seen on the network, as a set (built once per
 -- allocation instead of scanning the lease/neighbor tables for every candidate).
+---comment
+---@param exceptMac macaddress
+---@return table
 function dhcp:_usedAddresses(exceptMac)
-    local used = {}
+        ---@type table<ipaddress, boolean>
+        local used = {}
     for mac, lease in pairs(self.leases) do
         if mac ~= exceptMac then used[lease.ip] = true end
     end
@@ -177,10 +304,14 @@ function dhcp:_pendingCount(ifaceName)
     end
     return count
 end
-
+---comment
+---@param ifaceName string
+---@return DhcpCandidate[]
 function dhcp:_buildCandidates(ifaceName)
+    --- @type DhcpCandidate[]
     local candidates = {}
     if self.routePool then
+        --- @type table<string, boolean>
         local seen = {}
         for _, route in ipairs(self.stack.routes:toList()) do
             local network, prefix = ip.parseCIDR(route.cidr)
@@ -196,7 +327,7 @@ function dhcp:_buildCandidates(ifaceName)
                     local candidate = ip.tostring(address)
                     local routedIface, selectedRoute = self.stack.routes:lookup(candidate)
                     if candidate ~= self.stack.ip and not self.excludedIps[candidate]
-                        and not seen[candidate] and routedIface == ifaceName then
+                        and not seen[candidate] and routedIface == ifaceName and selectedRoute ~= nil then
                         seen[candidate] = true
                         candidates[#candidates + 1] = {
                             ip = candidate,
@@ -223,6 +354,9 @@ end
 -- Candidate addresses for an interface. Building them walks up to 4096
 -- addresses with a route lookup each, so the result is cached and only rebuilt
 -- when the routing table changes.
+---comment
+---@param ifaceName string
+---@return DhcpCandidate[]
 function dhcp:_candidates(ifaceName)
     local version = self.stack.routes.version
     local cached = self.cache[ifaceName]
@@ -232,6 +366,10 @@ function dhcp:_candidates(ifaceName)
     return list
 end
 
+---comment
+---@param mac macaddress
+---@param ifaceName string
+---@return (DhcpServerLease | nil) | (DhcpCandidate | nil)
 function dhcp:_allocate(mac, ifaceName)
     local candidates = self:_candidates(ifaceName)
     local used = self:_usedAddresses(mac)
@@ -253,6 +391,10 @@ function dhcp:_allocate(mac, ifaceName)
     end
 end
 
+---comment
+---@param iface netinterface
+---@param message any
+---@param xid string|number
 function dhcp:_reply(iface, message, xid)
     message.xid = xid
     local packet = ip.newPacket(self.stack.ip, dhcp.BROADCAST, {
@@ -264,17 +406,21 @@ function dhcp:_reply(iface, message, xid)
     self.stack:output(iface.name, packet)
 end
 
+---@param packet ippacket
+---@param transport anytransport
+---@param iface netinterface
 function dhcp:handle(packet, transport, iface)
     if self.allowedIfaces and not self.allowedIfaces[iface.name] then return end
     if transport.sport ~= dhcp.CLIENT_PORT then return end -- requests come FROM port 68
-
     local request = transport.payload
     if type(request) ~= "table" or (type(request.xid) ~= "number"
         and type(request.xid) ~= "string") or not ip.validMAC(packet.mac) then
         return
     end
+    ---@cast request DhcpRequest
 
     local mac = packet.mac
+    if not mac then return end
     self:_expire()
 
     if request.action == "DISCOVER" then
@@ -303,6 +449,7 @@ function dhcp:handle(packet, transport, iface)
     elseif request.action == "REQUEST" then
         if request.server_id and request.server_id ~= self.stack.ip then return end
         local address = request.requested_ip
+        if not address then return end
         local lease = self.leases[mac]
         if not lease or lease.iface ~= iface.name or lease.ip ~= address or not ip.parse(address)
             or self.stack.routes:lookup(address) ~= iface.name
@@ -329,6 +476,9 @@ end
 -- Request an address and set stack.ip. Blocks until it has one (or errors).
 -- The lease is then renewed automatically while stack:run() is running, and
 -- dropped (ip back to 0.0.0.0, new discovery) if the server never answers.
+---@param stack Stack
+---@param options? DhcpClientOptions
+---@return DhcpResponse
 function dhcp.acquire(stack, options)
     options = options or {}
     local timeout = options.timeout or 10
@@ -336,6 +486,8 @@ function dhcp.acquire(stack, options)
         "DHCP timeout must be between 0 and 120 seconds")
 
     local oldHandler = stack.udpHandlers[dhcp.CLIENT_PORT]
+    ---@type DhcpClient
+---@diagnostic disable-next-line: missing-fields
     local client = {
         stack = stack,
         xid = math.random(1, 2147483647),
@@ -380,6 +532,7 @@ function dhcp.acquire(stack, options)
             self.stack.defaultTTL = self.baseTTL
         end
         self:_schedule(30) -- retry timer, a successful ACK replaces it
+        ---@type boolean, string?
         local ok, err
         if self.lease then
             self.server_id = self.lease.server_id
@@ -396,6 +549,7 @@ function dhcp.acquire(stack, options)
 
     stack:unbindUDP(dhcp.CLIENT_PORT) -- (oldHandler, if any, is called after a successful ACK)
     stack:bindUDP(dhcp.CLIENT_PORT, function(packet, transport, currentStack, iface)
+        ---@type DhcpResponse
         local response = transport.payload
         if type(response) ~= "table" or response.xid ~= client.xid then return end
         if response.action == "OFFER" and client.initial then
@@ -412,7 +566,7 @@ function dhcp.acquire(stack, options)
             local gateway = ip.parse(response.gateway)
             if packet.src ~= client.server_id or response.server_id ~= client.server_id
                 or response.yiaddr ~= client.offered_ip or not address or not network
-                or not gateway or not ip.inSubnet(address, network, prefix)
+                or not gateway or prefix == nil or not ip.inSubnet(address, network, prefix)
                 or not ip.parse(response.dns)
                 or not integer(response.lease_time, 60, 604800)
                 or not integer(response.ttl, 1, 255) then
@@ -437,7 +591,10 @@ function dhcp.acquire(stack, options)
         end
     end)
 
-    local acquireTimer, retryTimer
+    ---@type number|nil
+    local acquireTimer
+    ---@type number|nil
+    local retryTimer
     local ok, err = pcall(function()
         local sent, sendErr = client:_discover()
         if not sent then error(sendErr or "Could not send DHCP discovery") end
@@ -470,6 +627,8 @@ end
 
 -- Give the address back so the pool doesn't fill up with dead leases.
 -- (host.run calls this when the program ends for example ig)
+---@param stack Stack
+---@return boolean
 function dhcp.release(stack)
     local client = stack.dhcpClient
     if not client or not client.lease then return false end
