@@ -39,7 +39,7 @@ function iface.wired(name, hubId, pin, opts)
         name = name, type = "wired", hub = hubId, pin = pin,
         hairpin = opts.hairpin ~= false,
         send = function(self, packet)
-            return transmit(cee.sendAsync or cee.send, { self.hub, self.pin }, packet)
+            return transmit(cee.send, { self.hub, self.pin }, packet)
         end,
         receive = function(self, ev)
             -- ev = { "cee_message", {hub, pin}, ?, packet }
@@ -64,11 +64,13 @@ function iface.pin(name, pin, opts)
         name = name, type = "pin", pin = pin or 1,
         hairpin = opts.hairpin ~= false,
         send = function(self, packet)
-            return transmit(cee.sendAsync or cee.send, self.pin, packet)
+            return transmit(cee.send, self.pin, packet)
         end,
         receive = function(self, ev)
             if ev[1] ~= "cee_message" then return false end
+---@diagnostic disable-next-line: no-unknown
             local p = ev[2]
+---@diagnostic disable-next-line: no-unknown
             if type(p) == "table" then p = p[2] end
             if p == self.pin then return true, ev[4] end
             return false
