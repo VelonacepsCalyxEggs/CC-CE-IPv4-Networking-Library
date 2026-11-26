@@ -16,7 +16,9 @@ local valueOptions = {
     ["--wait"] = { name = "wait", type = "number", example = "2" },
     ["--count"] = { name = "count", type = "number", example = "4" }
 }
-local options = net_helpers.getOptFromArgsObject(args, valueOptions, "ping")
+
+
+local options = net_helpers.GetOptFromArgsObject(args, valueOptions, "ping")
 local targetName = options.dest
 local clientAddress = options.src
 local dnsServer = options.dns

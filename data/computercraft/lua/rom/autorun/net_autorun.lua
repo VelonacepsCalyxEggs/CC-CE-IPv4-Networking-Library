@@ -1,3 +1,3 @@
--- if os.loadAPI("/rom/apis/net_helpers.lua") then
+-- if os.loadAPI("/rom/apis/lua") then
 --     _G.net_helpers = net_helpers
 -- end

@@ -19,12 +19,12 @@ local valueOptions = {
   ["--dport"] = { name = "dport", type = "port", example = "8080" },
   ["--file"] = { name = "file", type = "string", example = "example.txt" }
 }
-local options = net_helpers.getOptFromArgsObject(args, valueOptions, "pcap")
+local options = GetOptFromArgsObject(args, valueOptions, "pcap")
 local listenPins = {}
 for _, pin in ipairs(options.from) do
     listenPins[pin] = true
 end
-if not next(listenPins) then error("at least one listen pin is required\n" .. net_helpers.createUsageFromValueOptions("pcap", valueOptions), 0) end
+if not next(listenPins) then error("at least one listen pin is required\n" .. createUsageFromValueOptions("pcap", valueOptions), 0) end
 if options.to then
     if listenPins[options.to] then
         error("passthrough pin must not also be a listen pin", 0)

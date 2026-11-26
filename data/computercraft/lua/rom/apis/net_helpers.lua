@@ -28,9 +28,6 @@
 
 ---@alias ValidatedValue string|number|number[]|nil
 
----@class NetHelpers
-net_helpers = {}
-
 -- TODO: Allow for ordered options by how they are structured in the passed valueOptions.
 
 ---@param args string[]
@@ -38,9 +35,9 @@ net_helpers = {}
 ---@param programName string
 ---@param startIndex? integer
 ---@return table<string, ValidatedValue>
-function net_helpers.GetOptFromArgsObject(args, valueOptions, programName, startIndex)
+function GetOptFromArgsObject(args, valueOptions, programName, startIndex)
     if args[1] == "--help" or #args == 0 then
-        error(net_helpers.CreateUsageFromValueOptions(programName, valueOptions), 0)
+        error(CreateUsageFromValueOptions(programName, valueOptions), 0)
     end
     ---@type table<string, ValidatedValue>
     local options = {}
@@ -48,9 +45,9 @@ function net_helpers.GetOptFromArgsObject(args, valueOptions, programName, start
     while index <= #args do
         local opt = valueOptions[args[index]]
         local value = args[index + 1]
-        if not opt or not value then error("invalid option near " .. args[index] .. "\n" .. net_helpers.CreateUsageFromValueOptions(programName, valueOptions), 0) end
+        if not opt or not value then error("invalid option near " .. args[index] .. "\n" .. CreateUsageFromValueOptions(programName, valueOptions), 0) end
         if options[opt.name] then error("option repeated: " .. args[index], 0) end
-        local validatedOpt = net_helpers.ValidateOption(opt, value)
+        local validatedOpt = ValidateOption(opt, value)
         options[opt.name] = validatedOpt
         index = index + 2
     end
@@ -61,7 +58,7 @@ end
 ---@param programName string
 ---@param valueOptions ValueOption[]
 ---@return string
-function net_helpers.CreateUsageFromValueOptions(programName, valueOptions)
+function CreateUsageFromValueOptions(programName, valueOptions)
     local usage = "Usage: " .. programName .. " [options]\n"
     for _, opt in pairs(valueOptions) do
         usage = usage .. string.format("  --%-10s %s (e.g., %s)\n", opt.name, opt.type, opt.example)
@@ -71,7 +68,7 @@ end
 ---@param opt ValueOption
 ---@param value string
 ---@return ValidatedValue
-function net_helpers.ValidateOption(opt, value)
+function ValidateOption(opt, value)
   if not opt.name or not opt.type then
     error("invalid value option: " .. textutils.serialize(opt), 0)
   end
@@ -141,5 +138,3 @@ function net_helpers.ValidateOption(opt, value)
 ---@diagnostic disable-next-line: return-type-mismatch
   return value
 end
-
-return net_helpers

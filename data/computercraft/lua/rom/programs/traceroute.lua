@@ -17,7 +17,7 @@ local valueOptions = {
     ["--dns"] = { name = "dns", type = "ip", example = "8.8.8.8" },
     ["--hops"] = { name = "hops", type = "number", example = "16" }
 }
-local options = net_helpers.getOptFromArgsObject(args, valueOptions, "traceroute")
+local options = GetOptFromArgsObject(args, valueOptions, "traceroute")
 local targetName = options.dest
 local dnsServer = options.dns
 local MAX_HOPS = options.hops or 16

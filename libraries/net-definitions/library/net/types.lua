@@ -119,3 +119,16 @@
 ---@field reply fun(self: UdpSocket, packet: ippacket, payload: payload, ttl?: integer): boolean, string?
 ---@field close fun(self: UdpSocket)
 
+--- Utilities
+
+---@meta
+
+---@class net_helpers
+net_helpers = {}
+
+---@param args string[]
+---@param valueOptions table<string, ValueOption>
+---@param programName string
+---@param startIndex? integer
+---@return table<string, ValidatedValue>
+function net_helpers.GetOptFromArgsObject(args, valueOptions, programName, startIndex) end
