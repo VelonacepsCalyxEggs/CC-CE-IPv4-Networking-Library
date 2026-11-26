@@ -1,3 +1,4 @@
+---@diagnostic disable: assign-type-mismatch, param-type-mismatch
 local iface = require("net.iface")
 local route = require("net.route")
 local config = require("net.config")
@@ -9,6 +10,12 @@ local hubList = cee.listHubs()
 if #hubList == 0 then error("No hubs found.") end
 table.sort(hubList, function(a, b) return tostring(a.id) < tostring(b.id) end)
 
+---@class WiredInterfaceRouterConfigEntry
+---@field name string
+---@field hub integer
+---@field pin integer
+
+---@type WiredInterfaceRouterConfigEntry[]
 local defaultWired = {}
 for hubIndex, hub in ipairs(hubList) do
     for pin = 3, 6 do
@@ -20,6 +27,7 @@ for hubIndex, hub in ipairs(hubList) do
 end
 
 local function getRadios()
+  ---@type radiointerface[]
   local radios = {}
     for _, hub in ipairs(hubList) do
         for pin = 3, 6 do
@@ -34,6 +42,7 @@ local function getRadios()
                 end
             end
             if hasTx then
+---@diagnostic disable-next-line: missing-fields
                 radios["radio" .. hub.id .. "_" .. pin] = {
                     enabled = true,
                     hub = hub.id,
@@ -136,7 +145,7 @@ if next(cfg.radios) ~= nil then
   for k, r in pairs(cfg.radios) do
     if r.enabled then
       local radioIface = iface.radioFromPeripherals(
-        k, { r.hub, r.pin }, r.channel, r.rf, { hairpin = r.hairpin })
+        k, { hub = r.hub , pin = r.pin, owner = nil }, r.channel, r.rf, { hairpin = r.hairpin })
       if radioIface then
         HAS_WIRELESS_CAPABILITY = true
         stack:addInterface(radioIface)
@@ -148,7 +157,7 @@ if next(cfg.radios) ~= nil then
 else
   print("No radios configured, skipping wireless.")
 end
-
+---@type DnsServer
 local dnsServer
 if cfg.dns and cfg.dns.enabled then
     dnsServer = require("net.dns").server(stack, { records = cfg.dns.records, ttl = cfg.dns.ttl })
@@ -180,6 +189,7 @@ if stack.nat then
     if next(stack.nat.forwards) then
         local list = {}
         for _, rule in pairs(stack.nat.forwards) do
+---@diagnostic disable-next-line: no-unknown
             list[#list + 1] = rule.proto .. " " .. rule.public_port ..
                 " -> " .. rule.lan_ip .. ":" .. rule.lan_port
         end

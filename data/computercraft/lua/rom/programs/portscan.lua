@@ -18,7 +18,8 @@ local last = tonumber(args[3]) or 100
 
 local stack = host.new({ ip = MY_IP })
 local open, closed = {}, {}
-
+---@cast open table<port?, boolean>
+---@cast closed table<port?, boolean>
 -- One ephemeral port for every probe: the port an ACK comes FROM says which probe it answers.
 local scanner = stack:allocPort()
 stack:bindTCP(scanner, function(pck, t)

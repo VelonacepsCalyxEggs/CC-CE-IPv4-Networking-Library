@@ -3,26 +3,23 @@
 -- Point DHCP at it (dhcp.dns = this machine's address) and clients find it by themselves.
 local host = require("net.host")
 local dns = require("net.dns")
-local ip = require("net.ip")
 local args          = { ... }
-local clientAddress = args[1]
-local FILE          = args[2] or "dns_records.json"
 
-local stackOptions = { hostname = "DNS" }
-if not clientAddress or clientAddress == "dhcp" or clientAddress == "--dhcp" then
-    stackOptions.dhcp = true
-elseif ip.parse(clientAddress) then
-    stackOptions.ip = clientAddress
-else
-    error("invalid client IP: " .. tostring(clientAddress)
-        .. "; usage: dns_server [client_ip|dhcp] [records_file]", 0)
-end
+local valueOptions = {
+    { flag = "--src",      name = "src",      type = "ip",      example = "192.168.1.1",        optional = true },
+    { flag = "--file",     name = "file",     type = "string",  example = "/disk/records.json", optional = true }
+}
+
+local options = net_helpers.GetOptFromArgsObject(args, valueOptions, "dnsd")
+local FILE = options.file or "./records.json"
+local stackOptions = { hostname = "DNS", ip = options.ip, dhcp = options.ip == nil  }
 
 local stack = host.new(stackOptions)
 
 local server = dns.server(stack, {
+---@diagnostic disable-next-line: assign-type-mismatch
     file = FILE,
-    records = { ["router.local"] = "10.1.1.1" }, -- only used the first time (no file yet)
+    records = { ["router.local"] = "10.1.1.1" },
 })
 local count = 0
 for _ in pairs(server.records) do count = count + 1 end

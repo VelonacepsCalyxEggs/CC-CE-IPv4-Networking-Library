@@ -9,22 +9,26 @@ local ip = require("net.ip")
 local ICMP = ip.ICMP
 
 local args = { ... }
+---@type table<string, ValueOption>
 local valueOptions = {
-    ["--dest"] = { name = "dest", type = "string", example = "example.com or 192.168.1.1" },
-    ["--src"] = { name = "src", type = "ip", example = "192.168.1.2" },
-    ["--dns"] = { name = "dns", type = "ip", example = "8.8.8.8" },
-    ["--wait"] = { name = "wait", type = "number", example = "2" },
-    ["--count"] = { name = "count", type = "number", example = "4" }
+    { flag = "--dest",  name = "dest",  type = "string", example = "example.com" }, -- required
+    { flag = "--src",   name = "src",   type = "ip",     optional = true, example = "192.168.1.2" },
+    { flag = "--dns",   name = "dns",   type = "ip",     optional = true, example = "8.8.8.8" },
+    { flag = "--wait",  name = "wait",  type = "number", optional = true, example = "2" },
+    { flag = "--count", name = "count", type = "number", optional = true, example = "4" },
 }
-
 
 local options = net_helpers.GetOptFromArgsObject(args, valueOptions, "ping")
 local targetName = options.dest
+---@cast targetName string
 local clientAddress = options.src
+---@cast clientAddress ipaddress
 local dnsServer = options.dns
-local WAIT = tonumber(options.wait) or 2     -- seconds per packet
-local COUNT = tonumber(options.count) or 4
-
+---@cast dnsServer ipaddress
+local WAIT = options.wait or 2     -- seconds per packet
+---@cast WAIT integer
+local COUNT = options.count or 4
+---@cast COUNT integer
 if WAIT <= 0 then error("wait must be greater than 0", 0) end
 if COUNT < 1 or COUNT % 1 ~= 0 then error("count must be a positive integer", 0) end
 
@@ -39,8 +43,11 @@ if dnsServer then
 end
 
 local stack = host.new(stackOptions)
+
 local sentAt, gaveUp, received, late = {}, {}, 0, 0
 
+---@cast sentAt table<integer?,number>
+---@cast gaveUp table<integer?,number>
 -- ICMP replies and errors land here
 stack:onICMP(function(pck, t)
     local p = t.payload

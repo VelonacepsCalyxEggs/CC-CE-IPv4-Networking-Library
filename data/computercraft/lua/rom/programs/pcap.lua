@@ -9,22 +9,25 @@
 local ip = require("net.ip")
 local args = { ... }
 local valueOptions = {
-  ["--from"] = { name = "from", type = "hardpin", list = true, example = "[1,2,3]" },
-  ["--to"] = { name = "to", type = "hardpin", example = "3" },
-  ["--src"] = { name = "src", type = "ip", example = "192.168.1.1" },
-  ["--dst"] = { name = "dst", type = "ip", example = "192.168.1.2" },
-  ["--protocol"] = { name = "protocol", type = "string", example = "TCP" },
-  ["--port"] = { name = "port", type = "port", example = "80" },
-  ["--sport"] = { name = "sport", type = "port", example = "12345" },
-  ["--dport"] = { name = "dport", type = "port", example = "8080" },
-  ["--file"] = { name = "file", type = "string", example = "example.txt" }
+    { flag = "--from",     name = "from",     type = "hardpin", list = true, example = "[1,2,3]" },
+    { flag = "--to",       name = "to",       type = "hardpin",              example = "3" },
+    { flag = "--src",      name = "src",      type = "ip",                   example = "192.168.1.1" },
+    { flag = "--dst",      name = "dst",      type = "ip",                   example = "192.168.1.2" },
+    { flag = "--protocol", name = "protocol", type = "string",               example = "TCP" },
+    { flag = "--port",     name = "port",     type = "port",                 example = "80" },
+    { flag = "--sport",    name = "sport",    type = "port",                 example = "12345" },
+    { flag = "--dport",    name = "dport",    type = "port",                 example = "8080" },
+    { flag = "--file",     name = "file",     type = "string",               example = "example.txt" },
 }
+
 local options = GetOptFromArgsObject(args, valueOptions, "pcap")
+---@type table<integer, boolean>
 local listenPins = {}
+---@diagnostic disable-next-line: param-type-mismatch
 for _, pin in ipairs(options.from) do
     listenPins[pin] = true
 end
-if not next(listenPins) then error("at least one listen pin is required\n" .. createUsageFromValueOptions("pcap", valueOptions), 0) end
+if not next(listenPins) then error("at least one listen pin is required\n" .. net_helpers.CreateUsageFromValueOptions("pcap", valueOptions), 0) end
 if options.to then
     if listenPins[options.to] then
         error("passthrough pin must not also be a listen pin", 0)
@@ -33,6 +36,9 @@ end
 
 local filterEnabled = options.src or options.dst or options.protocol
     or options.port or options.sport or options.dport
+---comment
+---@param packet ippacket
+---@return boolean
 local function matches(packet)
     if not filterEnabled then return true end
     if type(packet) ~= "table" then return false end
@@ -58,6 +64,8 @@ local function saveRecord(record)
         return
     end
     if options.file then
+--Types are incorrect or old? There is an append flag...
+---@diagnostic disable-next-line: param-type-mismatch
         local file, err = fs.open(options.file, "a")
         if not file then
             print("Could not open capture file: " .. tostring(err))
@@ -69,16 +77,18 @@ local function saveRecord(record)
         print(encoded)
     end
 end
-
+---@type table<integer>
 local listenPinList = {}
+---@type table<integer, boolean>
 local capturePins = {}
 for pin in pairs(listenPins) do
     listenPinList[#listenPinList + 1] = pin
     capturePins[pin] = true
 end
 table.sort(listenPinList)
+---@diagnostic disable-next-line: no-unknown
 if options.to then capturePins[options.to] = true end
-
+---@type table<integer>
 local capturePinList = {}
 for pin in pairs(capturePins) do capturePinList[#capturePinList + 1] = pin end
 table.sort(capturePinList)
@@ -89,8 +99,12 @@ print("Capturing pin(s) " .. table.concat(capturePinList, ", ") ..
 while true do
     local event = { os.pullEvent() }
     if event[1] == "cee_message" and capturePins[event[2]] then
-        local pin, sender, packet = event[2], event[3], event[4]
 
+---@diagnostic disable-next-line: no-unknown
+        local pin, sender, packet = event[2], event[3], event[4]
+        ---@cast pin integer
+        ---@cast sender integer
+        ---@cast packet ippacket
         -- Forward the original payload directly: do not run it through the IP stack.
         if options.to then
             local targets = pin == options.to and listenPinList or { options.to }

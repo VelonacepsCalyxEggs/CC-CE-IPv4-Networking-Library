@@ -36,7 +36,6 @@
 ---@field data anytransport The layer-4 packet.
 
 -- Layer 4: transports
-
 ---@class transport
 ---@field protocol l4protocol
 
@@ -132,3 +131,8 @@ net_helpers = {}
 ---@param startIndex? integer
 ---@return table<string, ValidatedValue>
 function net_helpers.GetOptFromArgsObject(args, valueOptions, programName, startIndex) end
+
+---@param programName string
+---@param valueOptions ValueOption[]
+---@return string
+function net_helpers.CreateUsageFromValueOptions(programName, valueOptions) end

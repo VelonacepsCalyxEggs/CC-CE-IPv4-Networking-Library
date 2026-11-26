@@ -1,15 +1,11 @@
 ---@diagnostic disable: cast-local-type
--- local valueOptions = {
---   ["--from"] = { name = "from", type = "hardpin", list = true, example = "[1,2,3]" },
---   ["--to"] = { name = "to", type = "hardpin", example = "3" },
---   ["--src"] = { name = "src", type = "ip", example = "192.168.1.1" },
---   ["--dst"] = { name = "dst", type = "ip", example = "192.168.1.2" },
---   ["--protocol"] = { name = "protocol", type = "protocol", example = "TCP" },
---   ["--port"] = { name = "port", type = "port", example = "80" },
---   ["--sport"] = { name = "sport", type = "port", example = "12345" },
---   ["--dport"] = { name = "dport", type = "port", example = "8080" },
---   ["--file"] = { name = "file", type = "string", example = "example.txt" }
--- }
+local valueOptions = {
+    { flag = "--dest",  name = "dest",  type = "string", example = "example.com or 192.168.1.1" },
+    { flag = "--src",   name = "src",   type = "ip",     example = "192.168.1.2" },
+    { flag = "--dns",   name = "dns",   type = "ip",     example = "8.8.8.8" },
+    { flag = "--wait",  name = "wait",  type = "number", example = "2" },
+    { flag = "--count", name = "count", type = "number", example = "4" },
+}
 
 
 ---@alias ValueOptionType
@@ -21,40 +17,74 @@
 ---| "string"
 
 ---@class ValueOption
+---@field flag string
 ---@field name string
 ---@field type ValueOptionType
 ---@field list? boolean
 ---@field example? string|number|number[]
+---@field optional? boolean
 
 ---@alias ValidatedValue string|number|number[]|nil
-
--- TODO: Allow for ordered options by how they are structured in the passed valueOptions.
-
 ---@param args string[]
----@param valueOptions table<string, ValueOption>
+---@param valueOptions ValueOption[]
 ---@param programName string
 ---@param startIndex? integer
 ---@return table<string, ValidatedValue>
 function GetOptFromArgsObject(args, valueOptions, programName, startIndex)
-    if args[1] == "--help" or #args == 0 then
+    if args[1] == "--help" then
         error(CreateUsageFromValueOptions(programName, valueOptions), 0)
     end
+
+    ---@type table<string, ValueOption>
+    local flagMap = {}
+    for _, opt in ipairs(valueOptions) do
+        if opt.flag then
+            flagMap[opt.flag] = opt
+        end
+    end
+
     ---@type table<string, ValidatedValue>
     local options = {}
     local index = startIndex or 1
+    local positionalIndex = 1
+
     while index <= #args do
-        local opt = valueOptions[args[index]]
-        local value = args[index + 1]
-        if not opt or not value then error("invalid option near " .. args[index] .. "\n" .. CreateUsageFromValueOptions(programName, valueOptions), 0) end
-        if options[opt.name] then error("option repeated: " .. args[index], 0) end
-        local validatedOpt = ValidateOption(opt, value)
-        options[opt.name] = validatedOpt
-        index = index + 2
+        local currentArg = args[index]
+        local flagOpt = flagMap[currentArg]
+
+        if flagOpt then
+            local value = args[index + 1]
+            if not value then
+                error("invalid option near " .. currentArg .. "\n" .. CreateUsageFromValueOptions(programName, valueOptions), 0)
+            end
+            if options[flagOpt.name] then
+                error("option repeated: " .. currentArg, 0)
+            end
+            options[flagOpt.name] = ValidateOption(flagOpt, value)
+            index = index + 2
+        elseif currentArg:sub(1, 2) == "--" then
+            error("unknown option: " .. currentArg .. "\n" .. CreateUsageFromValueOptions(programName, valueOptions), 0)
+        else
+            while valueOptions[positionalIndex] and options[valueOptions[positionalIndex].name] do
+                positionalIndex = positionalIndex + 1
+            end
+
+            local posOpt = valueOptions[positionalIndex]
+            if not posOpt then
+                error("unexpected argument near " .. currentArg .. "\n" .. CreateUsageFromValueOptions(programName, valueOptions), 0)
+            end
+
+            options[posOpt.name] = ValidateOption(posOpt, currentArg)
+            positionalIndex = positionalIndex + 1
+            index = index + 1
+        end
     end
+
     return options
 end
 
----comment
+
+
 ---@param programName string
 ---@param valueOptions ValueOption[]
 ---@return string

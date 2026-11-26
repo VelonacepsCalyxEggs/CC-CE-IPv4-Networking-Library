@@ -1,3 +1,4 @@
+---@diagnostic disable: no-unknown
 -- Traceroute: show every router between you and a target.
 -- usage: traceroute <name|ip> [max_hops] [client_ip|dhcp] [dns_server]
 -- (a name is looked up with DNS: from the DHCP lease, or the dns_server argument)
@@ -12,11 +13,12 @@ local ICMP = ip.ICMP
 
 local args = { ... }
 local valueOptions = {
-    ["--dest"] = { name = "dest", type = "string", example = "example.com or 192.168.1.1" },
-    ["--src"] = { name = "src", type = "ip", example = "192.168.1.2" },
-    ["--dns"] = { name = "dns", type = "ip", example = "8.8.8.8" },
-    ["--hops"] = { name = "hops", type = "number", example = "16" }
+    { flag = "--dest",  name = "dest",  type = "string", example = "example.com or 192.168.1.1" },
+    { flag = "--src",   name = "src",   type = "ip",     optional = true, example = "192.168.1.2" },
+    { flag = "--dns",   name = "dns",   type = "ip",     optional = true, example = "8.8.8.8" },
+    { flag = "--hops",  name = "hops",  type = "number", optional = true, example = "16" },
 }
+
 local options = GetOptFromArgsObject(args, valueOptions, "traceroute")
 local targetName = options.dest
 local dnsServer = options.dns

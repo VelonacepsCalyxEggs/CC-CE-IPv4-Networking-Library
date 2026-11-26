@@ -555,7 +555,7 @@ end
 function Stack:unbindUDP(port) self.udpHandlers[port] = nil end
 ---@param port port
 function Stack:unbindTCP(port) self.tcpHandlers[port] = nil end
----@param handler function
+---@param handler fun(pck: ippacket, t: icmptransport)
 function Stack:onICMP(handler) self.icmpHandler = handler end
 
 --- Name => address (see net/dns.lua). Blocks, so call it from your own coroutine
