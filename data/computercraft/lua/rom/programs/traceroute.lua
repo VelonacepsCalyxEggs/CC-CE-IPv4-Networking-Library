@@ -21,6 +21,7 @@ local valueOptions = {
 
 local options = GetOptFromArgsObject(args, valueOptions, "traceroute")
 local targetName = options.dest
+---@cast targetName string
 local dnsServer = options.dns
 local MAX_HOPS = options.hops or 16
 local clientAddress = options.src
