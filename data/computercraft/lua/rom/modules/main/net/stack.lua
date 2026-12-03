@@ -121,6 +121,7 @@ end
 ---@field dns? ipaddress
 ---@field nat? NatConfig
 ---@field addresses? table<string, ipaddress> Per-interface addresses
+---@field shared? boolean
 
 ---@class Fifo
 ---@field items table<integer, ippacket>
@@ -206,6 +207,7 @@ end
 ---@field statsSince number
 ---@field nextStatsAt number
 ---@field lastReport StackStats
+---@field shared? boolean
 ---@field log (fun(msg: string): nil | false)
 local Stack = {}
 Stack.__index = Stack
@@ -253,7 +255,7 @@ local function persistentMAC()
     return expected
 end
 
----comment
+
 ---@param opts StackOptions
 ---@return IngressMode
 ---@return table<string, IngressMode>
@@ -406,7 +408,7 @@ end
 --   rx_not_for_us rx_unclaimed delivered forwarded closed_port
 --   hairpin_dropped firewall_denied ttl_expired no_route
 --   tx_packets tx_failed tx_bytes (opt-in) tx_peak_pps (packets in the busiest second)
----comment
+
 ---@param ifaceName string
 ---@param key string
 ---@param n integer?

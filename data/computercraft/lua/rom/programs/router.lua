@@ -119,8 +119,12 @@ print("Machine IP: " .. MACHINE_IP)
 print("Hostname: " .. HOSTNAME)
 print("Found " .. #hubList .. " hub(s):")
 for i, hub in ipairs(hubList) do print("Hub " .. i .. ": " .. hub.id) end
-
-local stack = Stack.new({
+---@type Stack
+local stack
+if _G.netStack then
+  stack = _G.netStack
+else
+  stack = Stack.new({
     ip = MACHINE_IP,
     hostname = HOSTNAME,
     forwarding = true,
@@ -134,8 +138,8 @@ local stack = Stack.new({
     addresses = cfg.addresses,
     routes = route.fromList(cfg.routes),
     log = cfg.log or false
-})
-
+  })
+end
 for _, w in ipairs(cfg.wired) do
     stack:addInterface(iface.wired(w.name, w.hub, w.pin, { hairpin = w.hairpin }))
 end
@@ -145,7 +149,8 @@ if next(cfg.radios) ~= nil then
   for k, r in pairs(cfg.radios) do
     if r.enabled then
       local radioIface = iface.radioFromPeripherals(
-        k, { hub = r.hub , pin = r.pin, owner = nil }, r.channel, r.rf, { hairpin = r.hairpin })
+---@diagnostic disable-next-line: missing-fields
+        k, { r.hub, r.pin }, r.channel, r.rf, { hairpin = r.hairpin })
       if radioIface then
         HAS_WIRELESS_CAPABILITY = true
         stack:addInterface(radioIface)

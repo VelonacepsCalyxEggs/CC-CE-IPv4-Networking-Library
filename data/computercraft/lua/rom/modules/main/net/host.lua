@@ -9,7 +9,6 @@
 local iface = require("net.iface")
 local Stack = require("net.stack")
 
-local unpack = table.unpack or unpack
 ---@class HostRadioOptions
 ---@field location any
 ---@field channel? integer
@@ -41,6 +40,8 @@ local host = {}
 ---@param opts HostOptions
 ---@return Stack
 function host.new(opts)
+    if _G.netStack then return _G.netStack end
+
     local wantsDHCP = type(opts) == "table"
         and (opts.dhcp == true or type(opts.dhcp) == "table")
     assert(type(opts) == "table" and (opts.ip or wantsDHCP),
@@ -63,13 +64,13 @@ function host.new(opts)
         if peripheralOnPin and type(peripheralOnPin.getRole) == "function" then
             local ok, role = pcall(peripheralOnPin.getRole)
             if ok and role == "tx" then
-              -- TODO: Unify the radio interface options... maybe write default channels into .host?
                 if opts.radio then
                   local radio = iface.radioFromPeripherals(
                       "radio", opts.pin or 1, opts.radio.channel, opts.radio.rf)
                   if radio then stack:addInterface(radio) else print("No radio found, continuing without it.") end
                 else
-                  local radio = iface.radioFromPeripherals("radio", opts.pin or 1, 4212, 32)
+                  print("Uplink is connected to a radio peripheral, but no radio opts were passed, setting frequency to 433 and Gain to 32.")
+                  local radio = iface.radioFromPeripherals("radio", opts.pin or 1, 433, 32)
                   if radio then stack:addInterface(radio) else print("No radio found, continuing without it.") end
                 end
             end
@@ -104,9 +105,18 @@ end
 ---@param stack Stack
 ---@param ... fun()
 function host.run(stack, ...)
+    local userFns = { ... }
+
+    if stack.shared then
+        if #userFns == 1 then
+            return userFns[1]()
+        end
+        return parallel.waitForAny(unpack(userFns))
+    end
+
     local fns = { function() stack:run() end, ... }
     local ok, err = pcall(parallel.waitForAny, unpack(fns))
-    -- stack:run()'s sender coroutines died with the parallel group: from here on, send directly
+
     stack.txActive, stack.txIdle = {}, {}
     if stack.dhcpClient then
         pcall(require("net.dhcp").release, stack)
