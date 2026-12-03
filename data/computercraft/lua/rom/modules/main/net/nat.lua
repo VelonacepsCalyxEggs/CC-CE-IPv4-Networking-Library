@@ -130,7 +130,7 @@ function Nat:_publicIp()
     return ip
 end
 
----comment
+
 ---@param proto string
 ---@param lip ipaddress
 ---@param lport port
@@ -140,7 +140,7 @@ end
 local function keyOut(proto, lip, lport, rip, rport)
     return proto .. "|" .. lip .. "|" .. tostring(lport) .. "|" .. rip .. "|" .. tostring(rport)
 end
----comment
+
 ---@param proto string
 ---@param wport port
 ---@param rip ipaddress

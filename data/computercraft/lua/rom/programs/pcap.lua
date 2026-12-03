@@ -36,7 +36,7 @@ end
 
 local filterEnabled = options.src or options.dst or options.protocol
     or options.port or options.sport or options.dport
----comment
+
 ---@param packet ippacket
 ---@return boolean
 local function matches(packet)

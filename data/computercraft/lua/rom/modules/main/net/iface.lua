@@ -124,7 +124,7 @@ end
 ---@return radiointerface?
 function iface.radioFromPeripherals(name, location, channel, level, opts)
     opts = opts or {}
-    local isHub = type(location) == "table" and #location == 2
+    local isHub = type(location) == "table"
 
     if isHub then
         print("Trying to find radios at " .. tostring(location[1]) .. ", " .. tostring(location[2]) .. "...")

@@ -235,7 +235,6 @@ end
 
 -- The TTL a packet from address may carry, if it belongs to a confirmed lease
 -- and enforcement is on (nil = no limit).
----comment
 ---@param address ipaddress
 ---@return integer | nil
 function dhcp:ttlCap(address)
@@ -279,7 +278,7 @@ end
 
 -- Every address that is leased or seen on the network, as a set (built once per
 -- allocation instead of scanning the lease/neighbor tables for every candidate).
----comment
+
 ---@param exceptMac macaddress
 ---@return table
 function dhcp:_usedAddresses(exceptMac)
@@ -304,7 +303,7 @@ function dhcp:_pendingCount(ifaceName)
     end
     return count
 end
----comment
+
 ---@param ifaceName string
 ---@return DhcpCandidate[]
 function dhcp:_buildCandidates(ifaceName)
@@ -354,7 +353,7 @@ end
 -- Candidate addresses for an interface. Building them walks up to 4096
 -- addresses with a route lookup each, so the result is cached and only rebuilt
 -- when the routing table changes.
----comment
+
 ---@param ifaceName string
 ---@return DhcpCandidate[]
 function dhcp:_candidates(ifaceName)
@@ -366,7 +365,7 @@ function dhcp:_candidates(ifaceName)
     return list
 end
 
----comment
+
 ---@param mac macaddress
 ---@param ifaceName string
 ---@return (DhcpServerLease | nil) | (DhcpCandidate | nil)
@@ -391,7 +390,7 @@ function dhcp:_allocate(mac, ifaceName)
     end
 end
 
----comment
+
 ---@param iface netinterface
 ---@param message any
 ---@param xid string|number
