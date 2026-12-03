@@ -1,6 +1,6 @@
 {
     "pack": {
-        "pack_format": 12,
-        "description": "An example datapack for ComputerCraft"
+        "pack_format": 48,
+        "description": "A CC:CE IPv4 library."
     }
 }

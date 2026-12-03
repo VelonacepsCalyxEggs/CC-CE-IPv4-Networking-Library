@@ -1,5 +1,9 @@
 .editorconfig
 /guides/*
+# Exclude programs which I don't want to come with the library itself.
 kenobiradioserver.lua
 kenobiradioclient.lua
+shell_cli.lua
+shell_server.lua
+
 /libraries/cee-definitions
