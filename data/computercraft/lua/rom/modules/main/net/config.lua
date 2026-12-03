@@ -71,14 +71,16 @@ function config.load(path, defaults)
     return defaults, false
 end
 
-function config.save(path, data)
+function config.save(path, data, compact)
     local f, err = fs.open(path, "w")
     if not f then
         print("Could not write config file: " .. err)
         return
     end
-    f.write(indentJSON(textutils.serialiseJSON(data)))
+    local json = textutils.serialiseJSON(data)
+    f.write(compact and json or indentJSON(json))
     f.close()
+    return true
 end
 
 return config
