@@ -22,7 +22,47 @@ or radios.
 
 ## Install without a datapack
 
-It is possible in theory, but the library was not designed to be used this way, partly because of how much space it would take on a computer and some API functions it adds, but it is planned to accomodate for this.
+You can install the networking modules directly on a ComputerCraft computer.
+This installs the `net.*` Lua modules only, it does not install the datapack's
+programs. Make sure the ComputerCraft HTTP API is enabled on the server
+and the server's firewall rules allowing raw.githubusercontent.com domain before using `wget`.
+
+### Automatic install
+
+Run these commands in the computer's shell to download and run the installer:
+
+```text
+wget https://raw.githubusercontent.com/VelonacepsCalyxEggs/CC-CE-IPv4-Networking-Library/master/install_net.lua install_net.lua
+install_net.lua
+```
+
+The script downloads the modules from the repository's `master` branch into
+`/net`. Make sure the folder does not exist and is empty before proceeding.
+
+### Manual install
+
+Create `/net`, then run one `wget` command for each module. For example:
+You can install the networking modules directly on a ComputerCraft computer.
+This installs the `net.*` Lua modules only; it does not install the datapack's
+programs or other ROM files.
+
+1. Copy the repository's
+   `data/computercraft/lua/rom/modules/main/net/` folder to the computer's root
+   filesystem, naming the destination `net`. You can transfer the files using
+   your preferred ComputerCraft file-transfer method.
+
+   The installed files should look like this:
+
+   ```text
+   /net/host.lua
+   /net/stack.lua
+   /net/iface.lua
+   /net/ip.lua
+   ...
+   ```
+
+   Copy the **contents** of the repository's `net` folder into `/net`; avoid
+   nesting it as `/net/net/` xd.
 
 ## Contributing
 
