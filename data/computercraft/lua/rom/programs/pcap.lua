@@ -7,6 +7,8 @@
 -- akin to actual pcap utility
 
 local ip = require("net.ip")
+local net_helpers = require("net.helpers")
+
 local args = { ... }
 local valueOptions = {
     { flag = "--from",     name = "from",     type = "hardpin", list = true, example = "[1,2,3]" },

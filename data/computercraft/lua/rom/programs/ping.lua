@@ -6,6 +6,7 @@
 -- with a static client IP pass the DNS server as the third argument.
 local host = require("net.host")
 local ip = require("net.ip")
+local net_helpers = require("net.helpers")
 local ICMP = ip.ICMP
 
 local args = { ... }

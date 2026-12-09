@@ -9,6 +9,7 @@
 -- echo reply (type 0) comes back is the target itself.
 local host = require("net.host")
 local ip = require("net.ip")
+local net_helpers = require("net.helpers")
 local ICMP = ip.ICMP
 
 local args = { ... }
@@ -19,7 +20,7 @@ local valueOptions = {
     { flag = "--hops",  name = "hops",  type = "number", optional = true, example = "16" },
 }
 
-local options = GetOptFromArgsObject(args, valueOptions, "traceroute")
+local options = net_helpers.GetOptFromArgsObject(args, valueOptions, "traceroute")
 local targetName = options.dest
 ---@cast targetName string
 local dnsServer = options.dns

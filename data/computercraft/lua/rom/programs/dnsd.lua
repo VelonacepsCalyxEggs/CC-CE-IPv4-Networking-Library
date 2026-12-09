@@ -3,6 +3,8 @@
 -- Point DHCP at it (dhcp.dns = this machine's address) and clients find it by themselves.
 local host = require("net.host")
 local dns = require("net.dns")
+local net_helpers = require("net.helpers")
+
 local args          = { ... }
 
 local valueOptions = {

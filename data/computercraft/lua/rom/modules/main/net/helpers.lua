@@ -1,12 +1,16 @@
 ---@diagnostic disable: cast-local-type
-local valueOptions = {
-    { flag = "--dest",  name = "dest",  type = "string", example = "example.com or 192.168.1.1" },
-    { flag = "--src",   name = "src",   type = "ip",     example = "192.168.1.2" },
-    { flag = "--dns",   name = "dns",   type = "ip",     example = "8.8.8.8" },
-    { flag = "--wait",  name = "wait",  type = "number", example = "2" },
-    { flag = "--count", name = "count", type = "number", example = "4" },
-}
+-- local valueOptions = {
+--     { flag = "--dest",  name = "dest",  type = "string", example = "example.com or 192.168.1.1" },
+--     { flag = "--src",   name = "src",   type = "ip",     example = "192.168.1.2" },
+--     { flag = "--dns",   name = "dns",   type = "ip",     example = "8.8.8.8" },
+--     { flag = "--wait",  name = "wait",  type = "number", example = "2" },
+--     { flag = "--count", name = "count", type = "number", example = "4" },
+-- }
 
+local ipmod = require("net.ip")
+
+--- @class net_helpers
+local net_helpers = {}
 
 ---@alias ValueOptionType
 ---| "hardpin"
@@ -30,9 +34,9 @@ local valueOptions = {
 ---@param programName string
 ---@param startIndex? integer
 ---@return table<string, ValidatedValue>
-function GetOptFromArgsObject(args, valueOptions, programName, startIndex)
+function net_helpers.GetOptFromArgsObject(args, valueOptions, programName, startIndex)
     if args[1] == "--help" then
-        error(CreateUsageFromValueOptions(programName, valueOptions), 0)
+        error(net_helpers.CreateUsageFromValueOptions(programName, valueOptions), 0)
     end
 
     ---@type table<string, ValueOption>
@@ -55,15 +59,15 @@ function GetOptFromArgsObject(args, valueOptions, programName, startIndex)
         if flagOpt then
             local value = args[index + 1]
             if not value then
-                error("invalid option near " .. currentArg .. "\n" .. CreateUsageFromValueOptions(programName, valueOptions), 0)
+                error("invalid option near " .. currentArg .. "\n" .. net_helpers.CreateUsageFromValueOptions(programName, valueOptions), 0)
             end
             if options[flagOpt.name] then
                 error("option repeated: " .. currentArg, 0)
             end
-            options[flagOpt.name] = ValidateOption(flagOpt, value)
+            options[flagOpt.name] = net_helpers.ValidateOption(flagOpt, value)
             index = index + 2
         elseif currentArg:sub(1, 2) == "--" then
-            error("unknown option: " .. currentArg .. "\n" .. CreateUsageFromValueOptions(programName, valueOptions), 0)
+            error("unknown option: " .. currentArg .. "\n" .. net_helpers.CreateUsageFromValueOptions(programName, valueOptions), 0)
         else
             while valueOptions[positionalIndex] and options[valueOptions[positionalIndex].name] do
                 positionalIndex = positionalIndex + 1
@@ -71,10 +75,10 @@ function GetOptFromArgsObject(args, valueOptions, programName, startIndex)
 
             local posOpt = valueOptions[positionalIndex]
             if not posOpt then
-                error("unexpected argument near " .. currentArg .. "\n" .. CreateUsageFromValueOptions(programName, valueOptions), 0)
+                error("unexpected argument near " .. currentArg .. "\n" .. net_helpers.CreateUsageFromValueOptions(programName, valueOptions), 0)
             end
 
-            options[posOpt.name] = ValidateOption(posOpt, currentArg)
+            options[posOpt.name] = net_helpers.ValidateOption(posOpt, currentArg)
             positionalIndex = positionalIndex + 1
             index = index + 1
         end
@@ -88,7 +92,7 @@ end
 ---@param programName string
 ---@param valueOptions ValueOption[]
 ---@return string
-function CreateUsageFromValueOptions(programName, valueOptions)
+function net_helpers.CreateUsageFromValueOptions(programName, valueOptions)
     local usage = "Usage: " .. programName .. " [options]\n"
     for _, opt in pairs(valueOptions) do
         usage = usage .. string.format("  --%-10s %s (e.g., %s)\n", opt.name, opt.type, opt.example)
@@ -98,7 +102,7 @@ end
 ---@param opt ValueOption
 ---@param value string
 ---@return ValidatedValue
-function ValidateOption(opt, value)
+function net_helpers.ValidateOption(opt, value)
   if not opt.name or not opt.type then
     error("invalid value option: " .. textutils.serialize(opt), 0)
   end
@@ -113,19 +117,8 @@ function ValidateOption(opt, value)
       error("invalid " .. opt.name .. " port: " .. tostring(value), 0)
     end
   elseif opt.type == "ip" then
-    -- Duplicated from net.ip.parse, because CC is weird and doesn't let require net.ip here.
-    -- No idea why, but honestly methods like ip.parse should in APIs anyway IMO.
-    if type(value) ~= "string" then return nil end
-    local a, b, c, d = value:match("^(%d+)%.(%d+)%.(%d+)%.(%d+)$")
-    if not a then n = nil end
-    local n = 0
-    for _, s in ipairs({ a, b, c, d }) do
-        if #s > 3 then n = nil end
-        local v = tonumber(s)
-        if v > 255 then n = nil end
-        n = n * 256 + v
-    end
-    if not n then
+    local ip = ipmod.parse(value)
+    if not ip then
       error("invalid " .. opt.name .. " IP: " .. tostring(value), 0)
     end
   elseif opt.type == "string" then
@@ -168,3 +161,5 @@ function ValidateOption(opt, value)
 ---@diagnostic disable-next-line: return-type-mismatch
   return value
 end
+
+return net_helpers
