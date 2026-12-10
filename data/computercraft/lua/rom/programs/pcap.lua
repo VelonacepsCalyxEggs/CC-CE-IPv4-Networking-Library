@@ -22,7 +22,7 @@ local valueOptions = {
     { flag = "--file",     name = "file",     type = "string",               example = "example.txt" },
 }
 
-local options = GetOptFromArgsObject(args, valueOptions, "pcap")
+local options = net_helpers.GetOptFromArgsObject(args, valueOptions, "pcap")
 ---@type table<integer, boolean>
 local listenPins = {}
 ---@diagnostic disable-next-line: param-type-mismatch
