@@ -16,9 +16,8 @@ or radios.
    git clone https://github.com/VelonacepsCalyxEggs/CC-CE-IPv4-Networking-Library
    ```
 
-2. Start or reload the world.
-3. Run `/reload` if the datapack was added while the world was running.
-4. Restart existing CC computers.
+2. Enable the datapack via /datapack enable
+3. Restart existing CC computers.
 
 ## Install without a datapack
 
@@ -37,7 +36,24 @@ install_net.lua
 ```
 
 The script downloads the modules from the repository's `master` branch into
-`/net`. Make sure the folder does not exist and is empty before proceeding.
+`/net`. To install under a different directory, pass its path with `--dir`:
+
+```text
+install_net.lua --dir /mem
+```
+
+This installs the modules into `/mem/net` and rewrites their internal
+`require("net.*")` calls to `require("mem.net.*")`. Use `--namespace` to
+override the namespace if needed.
+
+Use `--patch` to rewrite the requires in one existing Lua file. Specify the
+target namespace with the same `--namespace` option:
+
+```text
+install_net.lua --patch ping.lua --namespace mem.net
+```
+
+This is useful for when you cannot fit the library in the root drive, like with the computer module.
 
 ### Manual install
 
