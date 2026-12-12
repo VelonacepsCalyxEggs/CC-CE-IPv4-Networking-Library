@@ -42,10 +42,9 @@ function iface.wired(name, hubId, pin, opts)
             return transmit(cee.send, { self.hub, self.pin }, packet)
         end,
         receive = function(self, ev)
-            -- ev = { "cee_message", {hub, pin}, ?, packet }
-            if ev[1] == "cee_message" and type(ev[2]) == "table"
-                and ev[2][1] == self.hub and ev[2][2] == self.pin then
-                return true, ev[4]
+            if ev[1] ~= "cee_message" then return false end
+            if ev[4] == self.pin and ev[5] == self.hub then
+                return true, ev[2]
             end
             return false
         end,
@@ -68,11 +67,7 @@ function iface.pin(name, pin, opts)
         end,
         receive = function(self, ev)
             if ev[1] ~= "cee_message" then return false end
----@diagnostic disable-next-line: no-unknown
-            local p = ev[2]
----@diagnostic disable-next-line: no-unknown
-            if type(p) == "table" then p = p[2] end
-            if p == self.pin then return true, ev[4] end
+            if ev[4] == self.pin and ev[5] == nil then return true, ev[2] end
             return false
         end,
     }
@@ -100,13 +95,15 @@ function iface.radio(name, radio, opts)
             return transmit(self.radio.transmit, packet)
         end,
         receive = function(self, ev)
-            -- ev = { "cee_radio_message", channel, senderId, packet, distance, margin }
             if ev[1] ~= "cee_radio_message" then return false end
-            if self.channel ~= nil and ev[2] ~= self.channel then return false end
-            if self.filter and not self.filter(ev[2], ev[3], ev[5], ev[6]) then
+            -- Currently with some assumptions... I pray for a Wiki.
+            local payload, senderId, channel, distance, margin = ev[2], ev[3], ev[4], ev[5], ev[6]
+
+            if self.channel ~= nil and channel ~= self.channel then return false end
+            if self.filter and not self.filter(channel, senderId, distance, margin) then
                 return true, nil, "filtered"
             end
-            return true, ev[4]
+            return true, payload
         end,
     }
 end
