@@ -53,7 +53,19 @@ target namespace with the same `--namespace` option:
 install_net.lua --patch ping.lua --namespace mem.net
 ```
 
-This is useful for when you cannot fit the library in the root drive, like with the computer module.
+The namespace must also match the shell's working directory when the program
+runs. For example, if the modules are in `/mem/net` and the program runs with
+`/mem` as its working directory, use `net`, not `mem.net`:
+
+```text
+install_net.lua --dir /mem --namespace net
+install_net.lua --patch /mem/router.lua --namespace net
+```
+
+In this setup, `mem.net` would make `require` look for
+`/mem/mem/net/ip.lua`. Use `mem.net` instead when the program runs with `/` as
+its working directory. This is useful when you cannot fit the library in the
+root drive, like with the computer module.
 
 ### Manual install
 

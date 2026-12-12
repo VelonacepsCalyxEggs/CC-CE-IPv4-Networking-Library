@@ -137,5 +137,5 @@ for _, module in ipairs(modules) do
     patchFile(fs.combine(targetDir, module), namespace)
 end
 
-print("Networking modules installed in " .. targetDir .. ".")
+print("Networking modules installed in " .. targetDir .. " with namespace \"" .. namespace .. "\".")
 print("Restart the computer before using require(\"" .. namespace .. ".host\").")
