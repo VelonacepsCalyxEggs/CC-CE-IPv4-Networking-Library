@@ -133,7 +133,7 @@ function iface.radioFromPeripherals(name, location, channel, level, opts)
     end
     local radio = cee.getModem(location)
     if radio then
-        if radio.getRole() == "tx" then
+        if radio.hasTransmitAntenna() == true then
             radio.setChannel(channel)
             radio.setLevel(level)
         else

@@ -61,9 +61,10 @@ function host.new(opts)
     })
     if opts.pin ~= false then
         local peripheralOnPin = cee.getPeripheral(opts.pin or 1)
-        if peripheralOnPin and type(peripheralOnPin.getRole) == "function" then
-            local ok, role = pcall(peripheralOnPin.getRole)
-            if ok and role == "tx" then
+        if peripheralOnPin and type(peripheralOnPin.hasReceiveAntenna) == "function" and type(peripheralOnPin.hasTransmitAntenna) == "function" then
+            local ok, a = pcall(peripheralOnPin.hasReceiveAntenna)
+            local ok2, b = pcall(peripheralOnPin.hasTransmitAntenna)
+            if ok and a == true and ok2 and b == true then
                 if opts.radio then
                   local radio = iface.radioFromPeripherals(
                       "radio", opts.pin or 1, opts.radio.channel, opts.radio.rf)

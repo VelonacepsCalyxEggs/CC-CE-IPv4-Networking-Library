@@ -32,22 +32,23 @@ local function getRadios()
     for _, hub in ipairs(hubList) do
         for pin = 3, 6 do
             local ok, peripherals = pcall(cee.getPeripherals, { hub.id, pin })
-            local hasTx = false
+            local hasDuplex = false
             if ok and type(peripherals) == "table" then
                 for _, attached in ipairs(peripherals) do
-                    if type(attached.getRole) == "function" then
-                        local roleOk, role = pcall(attached.getRole)
-                        if roleOk and role == "tx" then hasTx = true end
+                    if type(attached.hasReceiveAntenna) == "function" and type(attached.hasTransmitAntenna) == "function" then
+                        local roleOk, a = pcall(attached.hasReceiveAntenna)
+                        local roleOk2, b = pcall(attached.hasTransmitAntenna)
+                        if roleOk and a == true and roleOk2 and b == true then hasDuplex = true end
                     end
                 end
             end
-            if hasTx then
+            if hasDuplex then
 ---@diagnostic disable-next-line: missing-fields
                 radios["radio" .. hub.id .. "_" .. pin] = {
                     enabled = true,
                     hub = hub.id,
                     pin = pin,
-                    channel = 4242,
+                    channel = 433,
                     rf = 32,
                     hairpin = false,
                 }
