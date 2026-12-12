@@ -126,4 +126,4 @@ Contributions are welcome. To set up a local development environment:
 
 - Minecraft with Computer Craft:Tweaked
 - Create Electro Energetics
-- Computer Craft: Computer Energetics 1.0.0+86f9ab3
+- Computer Craft: Computer Energetics 1.0.0+dadd938
