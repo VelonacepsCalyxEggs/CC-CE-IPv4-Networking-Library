@@ -59,40 +59,86 @@ local function getRadios()
     return radios
 end
 
+local function getModems()
+    ---@type table<string, table>
+    local modems = {}
+    for _, hub in ipairs(hubList) do
+        for pin = 3, 6 do
+            local location = { hub.id, pin }
+            local ok, attached = pcall(cee.getPeripheral, location)
+            if ok and iface.isComputerCraftModem(attached) then
+                local name = "modem" .. hub.id .. "_" .. pin
+                modems[name] = {
+                    enabled = true,
+                    hub = hub.id,
+                    pin = pin,
+                    channel = 4242,
+                    replyChannel = 4242,
+                    hairpin = false,
+                }
+            end
+        end
+    end
+    return modems
+end
+
 local firstPort = defaultWired[1] and defaultWired[1].name or "pin3"
+local secondPort = defaultWired[2] and defaultWired[2].name or "pin4"
+local upstreamPort = defaultWired[3] and defaultWired[3].name or "pin5"
 
 local cfg, existed = config.load(CONFIG_PATH, {
-    ip = "0.0.0.0",
+    ip = "192.168.1.1",
     hostname = "Router",
     radios = getRadios(),
-    ingress = { default = "loose", interfaces = { [firstPort] = "strict" } },
+    modems = getModems(),
+    ingress = { default = "loose", interfaces = {
+        [firstPort] = "strict",
+        [secondPort] = "strict",
+    } },
     arp_timeout = 60000,
     max_unique_connections = 32,
     -- Seconds between statistics lines (per interface: packets in/out, drops, busiest second).
     -- 0 = off. Diagnostics.
     stats_interval = 0,
+    log_events = false, -- log every event received by the stack (very verbose)
     firewall = { enabled = false, routes = {} },
     dhcp = {
         enabled = true,
-        pool = "routes",
-        interfaces = { firstPort },
-        lease_time = 3600,
-        ttl = 64,
-        -- optional: gateway / dns (both default to this router), excluded_ips = { ... }
-        -- for static hosts, enforce_ttl = true to clamp the TTL of packets from leased
-        -- addresses (clients already apply the lease ttl themselves)
+        scopes = {
+            {
+                interfaces = { firstPort },
+                pool = "routes",
+                gateway = "192.168.1.1",
+                dns = "192.168.1.1",
+                lease_time = 3600,
+                ttl = 64,
+            },
+            {
+                interfaces = { secondPort },
+                pool = "routes",
+                gateway = "192.168.2.1",
+                dns = "192.168.2.1",
+                lease_time = 3600,
+                ttl = 64,
+            },
+        },
     },
     -- Names (net/dns.lua). DHCP clients use the router as their DNS server, so it answers
     -- for these records: records = { ["alpha.local"] = "10.1.2.10" }. Restart to apply edits.
     dns = { enabled = true, ttl = 60, records = {} },
     wired = defaultWired,
     routes = {
-      { cidr = "192.168.1.0/24", iface = "pin3" },       -- LAN subnet (DHCP pool source)
-      { cidr = "0.0.0.0/0",   iface = "pin3" },       -- WAN (edit to your WAN iface)
+      { cidr = "192.168.1.0/24", iface = firstPort },   -- first LAN / DHCP pool
+      { cidr = "192.168.2.0/24", iface = secondPort },  -- second LAN / DHCP pool
+      { cidr = "0.0.0.0/0",   iface = upstreamPort },    -- upstream link
     },
     -- Address per interface. `ip` above is the LAN gateway (what clients are told);
-    -- `addresses` adds the WAN address (and any other interface addresses).
-    addresses = { ["pin3"] = "0.0.0.0" }, -- CHANGE THIS TO AN ACTUAL ADDRESS
+    -- `addresses` adds the other LAN gateway and WAN addresses.
+    addresses = {
+        [firstPort] = "192.168.1.1",
+        [secondPort] = "192.168.2.1",
+        [upstreamPort] = "0.0.0.0",
+    }, -- CHANGE THESE TO MATCH YOUR NETWORKS
     nat = {
         enabled = false,
         lan = { firstPort },
@@ -115,6 +161,8 @@ config.save(CONFIG_PATH, cfg)
 
 local MACHINE_IP = cfg.ip
 local HOSTNAME = cfg.hostname
+assert(cfg.log_events == nil or type(cfg.log_events) == "boolean",
+    "log_events must be true or false")
 
 print("Machine IP: " .. MACHINE_IP)
 print("Hostname: " .. HOSTNAME)
@@ -133,6 +181,7 @@ else
     arpTimeout = cfg.arp_timeout,
     maxNeighbors = cfg.max_unique_connections,
     statsInterval = cfg.stats_interval,
+    logEvents = cfg.log_events,
     firewall = cfg.firewall,
     dhcp = cfg.dhcp,
     nat = cfg.nat,
@@ -141,6 +190,8 @@ else
     log = cfg.log or false
   })
 end
+stack.logEvents = cfg.log_events == true
+if stack.logEvents then print("Raw event logging enabled (very verbose).") end
 for _, w in ipairs(cfg.wired) do
     stack:addInterface(iface.wired(w.name, w.hub, w.pin, { hairpin = w.hairpin }))
 end
@@ -162,6 +213,24 @@ if next(cfg.radios) ~= nil then
   end
 else
   print("No radios configured, skipping wireless.")
+end
+local HAS_MODEM_CAPABILITY = false
+if next(cfg.modems) ~= nil then
+  for k, m in pairs(cfg.modems) do
+    if m.enabled then
+      local channel = m.channel or 4242
+      local modemIface = iface.modemFromPeripherals(
+        k, { m.hub, m.pin }, { channel = channel, replyChannel = m.replyChannel, hairpin = m.hairpin })
+      if modemIface then
+        HAS_MODEM_CAPABILITY = true
+        stack:addInterface(modemIface)
+      else
+        print("No ComputerCraft modem found at hub " .. m.hub .. ", pin " .. m.pin .. ", skipping.")
+      end
+    end
+  end
+else
+  print("No ComputerCraft modems configured, skipping.")
 end
 ---@type DnsServer
 local dnsServer
@@ -206,11 +275,24 @@ end
 -- Say what is switched on (config.load fills in defaults, so features can turn
 -- on without you editing the file).
 if stack.dhcpServer then
-    local served = cfg.dhcp.interfaces
-    print("DHCP server: " .. (served and table.concat(served, ", ") or "all interfaces"))
-    for _, name in ipairs(served or {}) do
-        if not stack.interfaces[name] then
-            print("WARNING: dhcp.interfaces lists unknown interface '" .. name .. "'")
+    if cfg.dhcp.scopes then
+        for index, scope in ipairs(cfg.dhcp.scopes) do
+            local served = scope.interfaces or {}
+            print("DHCP scope " .. index .. ": " .. table.concat(served, ", ")
+                .. ", gateway " .. (scope.gateway or cfg.dhcp.gateway or cfg.ip))
+            for _, name in ipairs(served) do
+                if not stack.interfaces[name] then
+                    print("WARNING: DHCP scope " .. index .. " lists unknown interface '" .. name .. "'")
+                end
+            end
+        end
+    else
+        local served = cfg.dhcp.interfaces
+        print("DHCP server: " .. (served and table.concat(served, ", ") or "all interfaces"))
+        for _, name in ipairs(served or {}) do
+            if not stack.interfaces[name] then
+                print("WARNING: dhcp.interfaces lists unknown interface '" .. name .. "'")
+            end
         end
     end
 end
@@ -218,8 +300,17 @@ if dnsServer then
     local count = 0
     for _ in pairs(dnsServer.records) do count = count + 1 end
     print("DNS server: " .. count .. " record(s)")
-elseif stack.dhcpServer and not cfg.dhcp.dns then
-    print("NOTE: DHCP tells clients the router is their DNS server, but the DNS server is off.")
+elseif stack.dhcpServer then
+    local usesRouterDns = cfg.dhcp.dns == nil
+    if cfg.dhcp.scopes then
+        usesRouterDns = false
+        for _, scope in ipairs(cfg.dhcp.scopes) do
+            if scope.dns == nil and cfg.dhcp.dns == nil then usesRouterDns = true end
+        end
+    end
+    if usesRouterDns then
+        print("NOTE: DHCP tells some clients the router is their DNS server, but the DNS server is off.")
+    end
 end
 if stack.firewall then print("Firewall: enabled") end
 if HAS_WIRELESS_CAPABILITY then
@@ -227,6 +318,15 @@ if HAS_WIRELESS_CAPABILITY then
     if r.enabled then
       print("Radio: hub " .. r.hub .. ", pin " .. r.pin .. ", channel " .. r.channel .. ", RF " .. r.rf
         .. ", hairpin forwarding " .. (r.hairpin and "allowed (repeater)" or "dropped"))
+    end
+  end
+end
+if HAS_MODEM_CAPABILITY then
+  for _, m in pairs(cfg.modems) do
+    if m.enabled then
+      local channel = m.channel or 4242
+      print("ComputerCraft modem: hub " .. m.hub .. ", pin " .. m.pin .. ", channel " .. channel
+        .. ", reply channel " .. (m.replyChannel or channel))
     end
   end
 end

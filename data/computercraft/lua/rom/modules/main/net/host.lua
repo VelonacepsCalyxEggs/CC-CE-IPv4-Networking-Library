@@ -16,12 +16,19 @@ local Stack = require("net.stack")
 ---@field hairpin? boolean
 ---@field filter? radiofilter
 
+---@class HostModemOptions
+---@field location? integer|integer[]|cee.hub.claim_info
+---@field channel? integer
+---@field replyChannel? integer
+---@field hairpin? boolean
+
 ---@class HostOptions
 ---@field ip? ipaddress
 ---@field dhcp? boolean|{timeout?: number}
 ---@field dns? ipaddress
 ---@field pin? integer|false
 ---@field radio? HostRadioOptions
+---@field modem? HostModemOptions
 ---@field hostname? string
 ---@field verbose? boolean
 ---@field addresses? table<string, ipaddress>
@@ -35,6 +42,7 @@ local host = {}
 --             server is used when this is omitted)
 --   pin       pin number, default 1; false = no wired interface
 --   radio     optional { location=, tx_channel=, rx_channel=, rf= }
+--   modem     optional { location=, channel=, replyChannel= }; defaults to pin 1/channel 4242
 --   hostname  optional
 --   verbose   true = print every packet the stack handles
 ---@param opts HostOptions
@@ -59,9 +67,23 @@ function host.new(opts)
 ---@diagnostic disable-next-line: assign-type-mismatch
         log = opts.verbose and print or false,
     })
-    if opts.pin ~= false then
+    if opts.modem then
+        local location = opts.modem.location
+        if location == nil then
+            assert(opts.pin ~= false, "host.new: modem.location is required when pin=false")
+            location = opts.pin or 1
+        end
+---@diagnostic disable-next-line: param-type-mismatch
+        local modem = iface.modemFromPeripherals("uplink", location, opts.modem)
+        if not modem then
+            error("host.new: no ComputerCraft modem found at " .. tostring(location), 0)
+        end
+        stack:addInterface(modem)
+    elseif opts.pin ~= false then
         local peripheralOnPin = cee.getPeripheral(opts.pin or 1)
-        if peripheralOnPin and type(peripheralOnPin.hasReceiveAntenna) == "function" and type(peripheralOnPin.hasTransmitAntenna) == "function" then
+        if iface.isComputerCraftModem(peripheralOnPin) then
+            stack:addInterface(iface.modem("uplink", peripheralOnPin))
+        elseif peripheralOnPin and type(peripheralOnPin.hasReceiveAntenna) == "function" and type(peripheralOnPin.hasTransmitAntenna) == "function" then
             local ok, a = pcall(peripheralOnPin.hasReceiveAntenna)
             local ok2, b = pcall(peripheralOnPin.hasTransmitAntenna)
             if ok and a == true and ok2 and b == true then
@@ -79,14 +101,8 @@ function host.new(opts)
             stack:addInterface(iface.pin("uplink", opts.pin or 1))
         end
     end
-    -- if opts.radio then
-    --     local r = opts.radio
-    --     local radio = iface.radioFromPeripherals(
-    --         "radio", r.location, r.channel, r.rf)
-    --     if radio then stack:addInterface(radio) else print("No radio found, continuing without it.") end
-    -- end
     if #stack.ifaceList == 0 then
-        error("No usable interface: set opts.pin and/or attach a radio.")
+        error("No usable interface: set opts.pin and/or attach a radio or modem.")
     end
     stack.routes:add("0.0.0.0/0", stack.interfaces["uplink"] and "uplink" or "radio")
     if wantsDHCP then

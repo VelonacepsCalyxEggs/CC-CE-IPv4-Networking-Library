@@ -97,6 +97,7 @@ function iface.radio(name, radio, opts)
         receive = function(self, ev)
             if ev[1] ~= "cee_radio_message" then return false end
             -- Currently with some assumptions... I pray for a Wiki.
+---@diagnostic disable-next-line: no-unknown
             local payload, senderId, channel, distance, margin = ev[2], ev[3], ev[4], ev[5], ev[6]
 
             if self.channel ~= nil and channel ~= self.channel then return false end
@@ -144,6 +145,69 @@ function iface.radioFromPeripherals(name, location, channel, level, opts)
             { channel = channel, hairpin = opts.hairpin, filter = opts.filter })
     end
     return nil
+end
+
+local function isComputerCraftModem(modem)
+    if modem == nil then return false end
+    local function hasMethod(name)
+        local ok, method = pcall(function() return modem[name] end)
+        return ok and type(method) == "function"
+    end
+    return hasMethod("open") and hasMethod("transmit")
+end
+
+---@param modem any
+---@return boolean
+function iface.isComputerCraftModem(modem)
+    return isComputerCraftModem(modem)
+end
+
+-- A standard ComputerCraft modem interface.
+---@param name string
+---@param modem any
+---@param opts? modemoptions
+---@return modeminterface
+function iface.modem(name, modem, opts)
+    opts = opts or {}
+    assert(isComputerCraftModem(modem), "Expected a ComputerCraft modem peripheral")
+    local channel = opts.channel or 4242
+    local replyChannel = opts.replyChannel or channel
+    assert(type(channel) == "number" and channel % 1 == 0 and channel >= 0 and channel <= 65535,
+        "ComputerCraft modem channel must be an integer from 0 to 65535")
+    assert(type(replyChannel) == "number" and replyChannel % 1 == 0 and replyChannel >= 0 and replyChannel <= 65535,
+        "ComputerCraft modem reply channel must be an integer from 0 to 65535")
+
+    local function openIfNeeded(targetChannel)
+        if type(modem.isOpen) ~= "function" or not modem.isOpen(targetChannel) then
+            modem.open(targetChannel)
+        end
+    end
+    openIfNeeded(channel)
+    if replyChannel ~= channel then openIfNeeded(replyChannel) end
+    return {
+        name = name, type = "modem", modem = modem,
+        channel = channel, replyChannel = replyChannel,
+        hairpin = opts.hairpin == true,
+        send = function(self, packet)
+            return transmit(self.modem.transmit, self.channel, self.replyChannel, packet)
+        end,
+        receive = function(self, ev)
+            if ev[1] ~= "modem_message"
+                or (ev[3] ~= self.channel and ev[3] ~= self.replyChannel) then return false end
+            return true, ev[5]
+        end,
+    }
+end
+
+-- Find a CC modem at a local CEE pin or hub pin.
+---@param name string
+---@param location integer|integer[]
+---@param opts? modemoptions
+---@return modeminterface?
+function iface.modemFromPeripherals(name, location, opts)
+    local modem = cee.getPeripheral(location)
+    if not isComputerCraftModem(modem) then return nil end
+    return iface.modem(name, modem, opts)
 end
 
 return iface
