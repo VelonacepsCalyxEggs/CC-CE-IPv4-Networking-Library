@@ -150,6 +150,7 @@ end
 local function isComputerCraftModem(modem)
     if modem == nil then return false end
     local function hasMethod(name)
+---@diagnostic disable-next-line: no-unknown
         local ok, method = pcall(function() return modem[name] end)
         return ok and type(method) == "function"
     end

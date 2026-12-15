@@ -127,3 +127,7 @@ Contributions are welcome. To set up a local development environment:
 - Minecraft with Computer Craft:Tweaked
 - Create Electro Energetics
 - Computer Craft: Computer Energetics 1.0.0+dadd938
+
+## Known Limitations
+
+- Programs that implement `stack:run` instead of using host cannot be used with network daemon (`netd.lua`), e.g. `router.lua` 

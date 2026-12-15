@@ -123,9 +123,10 @@ local cfg, existed = config.load(CONFIG_PATH, {
             },
         },
     },
-    -- Names (net/dns.lua). DHCP clients use the router as their DNS server, so it answers
-    -- for these records: records = { ["alpha.local"] = "10.1.2.10" }. Restart to apply edits.
-    dns = { enabled = true, ttl = 60, records = {} },
+    -- Names (net/dns.lua). Local records take priority; misses can be forwarded in order.
+    -- Upstreams must run a compatible DNS server from this library (not standard Internet DNS).
+    -- DHCP clients use the router as their DNS server.
+    dns = { enabled = true, ttl = 60, records = {}, upstreams = {}, upstream_timeout = 2 },
     wired = defaultWired,
     routes = {
       { cidr = "192.168.1.0/24", iface = firstPort },   -- first LAN / DHCP pool
@@ -151,6 +152,11 @@ local cfg, existed = config.load(CONFIG_PATH, {
         max_flows = 4096,
     },
 })
+
+assert(cfg.dns == nil or type(cfg.dns) == "table", "dns config must be an object")
+cfg.dns = cfg.dns or {}
+cfg.dns.upstreams = cfg.dns.upstreams or {}
+cfg.dns.upstream_timeout = cfg.dns.upstream_timeout or 2
 
 if cfg.strict_ingress ~= nil then
     cfg.ingress.default = cfg.strict_ingress and "strict" or "off"
@@ -235,7 +241,12 @@ end
 ---@type DnsServer
 local dnsServer
 if cfg.dns and cfg.dns.enabled then
-    dnsServer = require("net.dns").server(stack, { records = cfg.dns.records, ttl = cfg.dns.ttl })
+    dnsServer = require("net.dns").server(stack, {
+        records = cfg.dns.records,
+        ttl = cfg.dns.ttl,
+        upstreams = cfg.dns.upstreams,
+        upstream_timeout = cfg.dns.upstream_timeout,
+    })
 end
 
 -- Warn about routes that point at interfaces that don't exist.
@@ -300,6 +311,10 @@ if dnsServer then
     local count = 0
     for _ in pairs(dnsServer.records) do count = count + 1 end
     print("DNS server: " .. count .. " record(s)")
+    if #dnsServer.upstreams > 0 then
+        print("DNS upstreams: " .. table.concat(dnsServer.upstreams, ", ")
+            .. " (timeout " .. dnsServer.upstreamTimeout .. "s each)")
+    end
 elseif stack.dhcpServer then
     local usesRouterDns = cfg.dhcp.dns == nil
     if cfg.dhcp.scopes then

@@ -191,6 +191,7 @@ end
 ---@field ownedIps table<ipaddress, string> Reverse of addresses
 ---@field udpHandlers table<port, function>
 ---@field tcpHandlers table<port, function>
+---@field workers table<integer, fun()>
 ---@field icmpHandler? function
 ---@field onEvent? fun(ev: table)
 ---@field onSendFailure? fun(ifaceName: string, packet: ippacket, reason: string)
@@ -345,6 +346,7 @@ function Stack.new(opts)
     end
     self.udpHandlers = {}
     self.tcpHandlers = {}
+    self.workers = {}
     self.icmpHandler = nil
     self.onEvent = nil -- called for events no interface claimed
     self.onSendFailure = nil -- function(ifaceName, packet, reason), see Stack:output
@@ -603,7 +605,7 @@ function Stack:udp(port, handler)
         return self.stack:sendUDP(destIp, dport, payload, self.port, ttl)
     end
     function sock:reply(packet, payload, ttl)
-        return self.stack:sendUDP(packet.src, packet.data.sport, payload, self.port, ttl)
+        return self.stack:replyUDP(packet, payload, ttl)
     end
     function sock:close() self.stack:unbindUDP(self.port) end
     return sock
@@ -728,15 +730,19 @@ end
 ---@param destIp ipaddress
 ---@param transport anytransport
 ---@param ttl? integer
+---@param sourceIp? ipaddress An address owned by this stack, for replies to a specific local IP.
 ---@return boolean, string?
-function Stack:send(destIp, transport, ttl)
+function Stack:send(destIp, transport, ttl, sourceIp)
     if not ipmod.parse(destIp) then return false, "Malformed destination" end
     local ifaceName = self.routes:lookup(destIp)
     if not ifaceName then return false, "No route to " .. destIp end
+    if sourceIp ~= nil and (not ipmod.parse(sourceIp) or not self:ownsAddress(sourceIp)) then
+        return false, "Source address is not owned by this stack"
+    end
     if self.txActive[ifaceName] and type(transport.payload) == "table" then
         transport.payload = copyValue(transport.payload, 0) -- it is sent later; don't share it
     end
-    local srcIp = self.addresses[ifaceName] or self.ip
+    local srcIp = sourceIp or self.addresses[ifaceName] or self.ip
     return self:output(ifaceName,
         ipmod.newPacket(srcIp, destIp, transport, ttl or self.defaultTTL))
 end
@@ -748,11 +754,12 @@ end
 ---@param payload payload
 ---@param sport? port
 ---@param ttl? integer
+---@param sourceIp? ipaddress
 ---@return boolean, string?
-function Stack:sendUDP(destIp, dport, payload, sport, ttl)
+function Stack:sendUDP(destIp, dport, payload, sport, ttl, sourceIp)
     return self:send(destIp, {
         protocol = "UDP", sport = sport or 0, dport = dport, payload = payload,
-    }, ttl)
+    }, ttl, sourceIp)
 end
 
 ---@param destIp ipaddress
@@ -776,7 +783,8 @@ end
 ---@param ttl? integer
 ---@return boolean, string?
 function Stack:replyUDP(packet, payload, ttl)
-    return self:sendUDP(packet.src, packet.data.sport, payload, packet.data.dport, ttl)
+    local sourceIp = self:ownsAddress(packet.dest) and packet.dest or nil
+    return self:sendUDP(packet.src, packet.data.sport, payload, packet.data.dport, ttl, sourceIp)
 end
 
 ---@param destIp ipaddress
@@ -1088,14 +1096,16 @@ function Stack:sweep()
     end
 end
 
---- Blocking main loop: a receive coroutine (events, timers, DHCP renewal) plus one sender
---- coroutine per interface. Add interfaces BEFORE calling run(); one added later is sent
---- to directly. The neighbor table is swept on a timer, so a quiet network still expires
---- entries (and busy ones don't re-scan on every event).
+--- Blocking main loop: a receive coroutine, one sender per interface, and registered workers.
+--- Add interfaces and workers BEFORE calling run(). The neighbor table is swept on a timer,
+--- so a quiet network still expires entries (and busy ones don't re-scan on every event).
 function Stack:run()
     local functions = { function() self:_rxLoop() end }
     for _, i in ipairs(self.ifaceList) do
         functions[#functions + 1] = function() self:_txLoop(i) end
+    end
+    for _, worker in ipairs(self.workers) do
+        functions[#functions + 1] = worker
     end
     local ok, err = pcall(parallel.waitForAny, unpack(functions))
     self.txActive, self.txIdle = {}, {}
@@ -1126,6 +1136,12 @@ function Stack:_rxLoop()
             self.onEvent(ev)
         end
     end
+end
+
+---@param worker fun()
+function Stack:addWorker(worker)
+    assert(type(worker) == "function", "worker must be a function")
+    self.workers[#self.workers + 1] = worker
 end
 
 return Stack

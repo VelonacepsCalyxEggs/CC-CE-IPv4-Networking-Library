@@ -12,6 +12,7 @@
 --         file = "dns_records.json",                 -- optional, loaded and saved here
 --         records = { ["router.local"] = "10.1.1.1" }, -- used when there is no file yet
 --         ttl = 60,                                   -- how long clients may cache answers
+--         upstreams = { "192.168.10.53", "192.168.10.54" }, -- compatible DNS servers
 --     })
 --     srv:add("alpha.local", "10.1.2.10")   -- saved to the file
 --
@@ -32,6 +33,8 @@ local ipmod = require("net.ip")
 ---@field file? string
 ---@field records? table<string, ipaddress>
 ---@field ttl? integer
+---@field upstreams? ipaddress[] Servers tried in order when no local record matches
+---@field upstream_timeout? number Seconds to wait for each upstream
 
 ---@class DnsLookupRequest
 ---@field action "LOOKUP"
@@ -65,6 +68,8 @@ local dns = { PORT = 53 }
 
 local CACHE_MAX = 64
 local MAX_TTL = 3600
+local MAX_PENDING_FORWARDS = 64
+local FORWARD_EVENT = "net_dns_forward_work"
 -- TODO: Move this helper into a proper helper API.
 --- Get the current time in seconds since the epoch.
 --- @return number
@@ -155,19 +160,22 @@ end
 ---@param stack Stack
 ---@param name string -- address.
 ---@param opts? DnsResolveOptions --server, attempts (3), timeout seconds per attempt (2)
----@return ipaddress?, string? -- Returns the address, or nil + reason ("invalid name", "NXDOMAIN", "timeout", "no DNS server configured", ...).
-function dns.resolve(stack, name, opts)
+---@return ipaddress?, string?, integer?
+local function resolveWithTTL(stack, name, opts)
     opts = opts or {}
     if type(name) ~= "string" then return nil, "invalid name" end
-    if ipmod.parse(name) then return name end
+    if ipmod.parse(name) then return name, nil, MAX_TTL end
     local host = dns.normalize(name)
     if not host then return nil, "invalid name" end
 
-    if stack.hosts and stack.hosts[host] then return stack.hosts[host] end
+    if stack.hosts and stack.hosts[host] then return stack.hosts[host], nil, MAX_TTL end
 
     stack.dnsCache = stack.dnsCache or {}
     local cached = stack.dnsCache[host]
-    if cached and cached.expires > now() then return cached.ip end
+    local current = now()
+    if cached and cached.expires > current then
+        return cached.ip, nil, math.max(0, math.floor(cached.expires - current))
+    end
 
     local server = serverFor(stack, opts)
     if not server then return nil, "no DNS server configured" end
@@ -185,24 +193,44 @@ function dns.resolve(stack, name, opts)
         if count >= CACHE_MAX then stack.dnsCache = {} end
         stack.dnsCache[host] = { ip = answer.ip, expires = now() + ttl }
     end
-    return answer.ip
+    return answer.ip, nil, ttl
+end
+
+---@param stack Stack
+---@param name string
+---@param opts? DnsResolveOptions
+---@return ipaddress?, string?
+function dns.resolve(stack, name, opts)
+    local address, err = resolveWithTTL(stack, name, opts)
+    return address, err
 end
 
 -- Address => name (not cached). Returns the name, or nil + reason.
 ---@param stack Stack
 ---@param address ipaddress
 ---@param opts? DnsResolveOptions
----@return string?, string?
-function dns.reverse(stack, address, opts)
+---@return string?, string?, integer?
+local function reverseWithTTL(stack, address, opts)
     opts = opts or {}
     if not ipmod.parse(address) then return nil, "invalid address" end
     local server = serverFor(stack, opts)
     if not server then return nil, "no DNS server configured" end
+    --- @type (DnsErrorAnswer | DnsPositiveAnswer)?, string?
     local answer, err = query(stack, server, { action = "REVERSE", ip = address, reqid = 0 }, opts)
     if not answer then return nil, err or "timeout" end
     if answer.error then return nil, tostring(answer.error) end
     if not dns.normalize(answer.hostname) then return nil, "bad answer" end
-    return answer.hostname
+    --- @cast answer DnsPositiveAnswer
+    return answer.hostname, nil, ttlOf(answer)
+end
+
+---@param stack Stack
+---@param address ipaddress
+---@param opts? DnsResolveOptions
+---@return string?, string?
+function dns.reverse(stack, address, opts)
+    local hostname, err = reverseWithTTL(stack, address, opts)
+    return hostname, err
 end
 
 -- Server
@@ -214,6 +242,9 @@ end
 ---@field ttl integer
 ---@field queries integer
 ---@field socket UdpSocket
+---@field upstreams ipaddress[]
+---@field upstreamTimeout number
+---@field pending table<integer, table>
 local Server = {}
 Server.__index = Server
 
@@ -257,15 +288,38 @@ function Server:save()
     require("net.config").save(self.file, { records = self.records })
 end
 
--- Start answering on port 53 of stack. opts: file, records, ttl.
+-- Start answering on port 53 of stack. opts: file, records, ttl, upstreams,
+-- upstream_timeout.
 ---@param stack Stack
 ---@param opts? DnsServerOptions
 ---@return DnsServer
 function dns.server(stack, opts)
     opts = opts or {}
+    local upstreams = opts.upstreams or {}
+    assert(type(upstreams) == "table", "dns upstreams must be a list")
+    for key in pairs(upstreams) do
+        assert(type(key) == "number" and key % 1 == 0 and key >= 1 and key <= #upstreams,
+            "dns upstreams must be a list")
+    end
+    --- @type ipaddress[]
+    local validatedUpstreams = {}
+    for index, upstream in ipairs(upstreams) do
+        assert(type(upstream) == "string" and ipmod.parse(upstream),
+            "Invalid DNS upstream at index " .. index)
+        assert(upstream ~= "0.0.0.0" and upstream ~= "255.255.255.255",
+            "Invalid DNS upstream at index " .. index)
+        assert(not stack:ownsAddress(upstream), "DNS upstream must not be a local router address")
+        validatedUpstreams[#validatedUpstreams + 1] = upstream
+    end
+    local upstreamTimeout = opts.upstream_timeout or 2
+    assert(type(upstreamTimeout) == "number" and upstreamTimeout > 0 and upstreamTimeout <= 30,
+        "dns upstream_timeout must be greater than 0 and at most 30 seconds")
+
     local self = setmetatable({
         stack = stack, records = {}, file = opts.file,
         ttl = opts.ttl or 60, queries = 0,
+        upstreams = validatedUpstreams, upstreamTimeout = upstreamTimeout,
+        pending = {},
 ---@diagnostic disable-next-line: param-type-mismatch
     }, Server)
     assert(type(self.ttl) == "number" and self.ttl >= 0 and self.ttl <= MAX_TTL,
@@ -296,22 +350,86 @@ function dns.server(stack, opts)
         ---@type DnsRequest
         local request = transport.payload
         if type(request) ~= "table" or type(request.reqid) ~= "number" then return end
-        --- @type DnsAnswer
-        local reply
+        ---@type DnsAnswer, string?, string?, ipaddress?
+        local reply, action, hostname, address
         if request.action == "LOOKUP" then
-            local host = dns.normalize(request.hostname)
-            local address = host and self.records[host]
-            reply = address and { ip = address, ttl = self.ttl } or { error = "NXDOMAIN" }
+            action = "LOOKUP"
+            hostname = dns.normalize(request.hostname)
+            address = hostname and self.records[hostname]
+---@diagnostic disable-next-line: missing-fields
+            if address then reply = { ip = address, ttl = self.ttl } end
         elseif request.action == "REVERSE" then
-            local name = ipmod.parse(request.ip) and self:nameOf(request.ip)
-            reply = name and { hostname = name, ttl = self.ttl } or { error = "NXDOMAIN" }
+            action = "REVERSE"
+            address = ipmod.parse(request.ip) and request.ip
+            hostname = address and self:nameOf(address)
+---@diagnostic disable-next-line: missing-fields
+            if hostname then reply = { hostname = hostname, ttl = self.ttl } end
         else
             return
         end
         self.queries = self.queries + 1
-        reply.reqid = request.reqid
-        self.socket:reply(packet, reply)
+        if reply then
+            reply.reqid = request.reqid
+            self.socket:reply(packet, reply)
+        elseif #self.upstreams > 0 and (hostname or address) then
+            if #self.pending >= MAX_PENDING_FORWARDS then
+                self.socket:reply(packet, { error = "SERVFAIL", reqid = request.reqid })
+            else
+                self.pending[#self.pending + 1] = {
+                    packet = packet, action = action, hostname = hostname,
+                    address = address, reqid = request.reqid,
+                }
+                os.queueEvent(FORWARD_EVENT)
+            end
+        else
+            self.socket:reply(packet, { error = "NXDOMAIN", reqid = request.reqid })
+        end
     end)
+
+    if #self.upstreams > 0 then
+        stack:addWorker(function()
+            while true do
+                if #self.pending == 0 then os.pullEvent(FORWARD_EVENT) end
+                local pending = table.remove(self.pending, 1)
+                if pending then
+                    ---@type DnsAnswer
+                    local reply
+                    local allNotFound = true
+                    for _, upstream in ipairs(self.upstreams) do
+                        --- @type string?, string?, integer?
+                        local answer, err, ttl
+                        if pending.action == "LOOKUP" then
+                            answer, err, ttl = resolveWithTTL(stack, pending.hostname, {
+                                server = upstream, attempts = 1, timeout = self.upstreamTimeout,
+                            })
+                        else
+                            answer, err, ttl = reverseWithTTL(stack, pending.address, {
+                                server = upstream, attempts = 1, timeout = self.upstreamTimeout,
+                            })
+                        end
+                        if answer then
+                            if pending.action == "LOOKUP" then
+---@diagnostic disable-next-line: missing-fields
+                                reply = { ip = answer, ttl = ttl or 0 }
+                            else
+---@diagnostic disable-next-line: missing-fields
+                                reply = { hostname = answer, ttl = ttl or 0 }
+                            end
+                            break
+                        end
+                        if err ~= "NXDOMAIN" then allNotFound = false end
+                    end
+
+                    if not reply then
+---@diagnostic disable-next-line: missing-fields
+                        reply = { error = allNotFound and "NXDOMAIN" or "SERVFAIL" }
+                    end
+                    reply.reqid = pending.reqid
+                    self.socket:reply(pending.packet, reply)
+                end
+            end
+        end)
+    end
     return self
 end
 
