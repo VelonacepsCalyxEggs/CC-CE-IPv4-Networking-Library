@@ -78,6 +78,7 @@ local function installTracking(stack)
             local ok, env = pcall(function() return debug.getfenv(level) end)
             if not ok then break end -- ran off the top of the stack
             if type(env) == "table" then
+                ---@type shell
                 local sh = rawget(env, "shell")
                 if type(sh) == "table" and sh ~= daemonShell
                     and type(sh.getRunningProgram) == "function" then

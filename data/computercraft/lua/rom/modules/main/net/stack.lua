@@ -111,6 +111,7 @@ end
 ---@field neighborPolicy? NeighborPolicy
 ---@field sweepInterval? number Seconds between neighbor-table sweeps
 ---@field log? (fun(msg: string): nil | false) false = silent
+---@field logEvents? boolean Log raw events received by the stack loop
 ---@field statsInterval? number Seconds between periodic stats lines (0 = off)
 ---@field statsLog? fun(line: string)
 ---@field statsBytes? boolean Count tx_bytes (needs textutils)
@@ -209,6 +210,7 @@ end
 ---@field lastReport StackStats
 ---@field shared? boolean
 ---@field log (fun(msg: string): nil | false)
+---@field logEvents boolean
 local Stack = {}
 Stack.__index = Stack
 
@@ -284,7 +286,8 @@ end
 ---       arpTimeout, maxNeighbors, neighborPolicy, sweepInterval, log,
 ---       statsInterval (seconds between stats log lines, 0/nil = off),
 ---       statsLog (function(line), default print), statsBytes (count tx_bytes),
----       txQueue (max packets queued per interface and priority, default 64), hardwareStats
+---       txQueue (max packets queued per interface and priority, default 64), hardwareStats,
+---       logEvents (print every raw OS event received by the stack loop)
 ---@param opts? StackOptions
 ---@return Stack
 function Stack.new(opts)
@@ -361,6 +364,9 @@ function Stack.new(opts)
     self.nextStatsAt = self.statsSince + (opts.statsInterval or 0)
     self.lastReport = { interfaces = {}, total = {}, seconds = 0 }
     if opts.log == nil then self.log = print else self.log = opts.log end
+    assert(opts.logEvents == nil or type(opts.logEvents) == "boolean",
+        "logEvents must be true or false")
+    self.logEvents = opts.logEvents == true
     return self
 end
 
@@ -1049,7 +1055,7 @@ function Stack:handleEvent(ev)
             return true
         end
     end
-    if ev[1] == "cee_radio_message" or ev[1] == "cee_message" then
+    if ev[1] == "cee_radio_message" or ev[1] == "cee_message" or ev[1] == "modem_message" then
         self:_count("-", "rx_unclaimed")
         return true
     end
@@ -1102,6 +1108,15 @@ function Stack:_rxLoop()
     local timer = os.startTimer(self.sweepInterval)
     while true do
         local ev = { os.pullEvent() }
+        if self.logEvents then
+            local ok, serialized = pcall(textutils.serialise, ev, { compact = true })
+            if ok then
+                print("[event] " .. serialized)
+            else
+                print("[event] " .. tostring(ev[1]) .. " (serialization failed: "
+                    .. tostring(serialized) .. ")")
+            end
+        end
         if ev[1] == "timer" and ev[2] == timer then
             self:sweep()
             timer = os.startTimer(self.sweepInterval)
