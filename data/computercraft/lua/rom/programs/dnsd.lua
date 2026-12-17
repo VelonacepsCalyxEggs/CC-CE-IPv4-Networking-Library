@@ -14,7 +14,7 @@ local valueOptions = {
 
 local options = net_helpers.GetOptFromArgsObject(args, valueOptions, "dnsd")
 local FILE = options.file or "./records.json"
-local stackOptions = { hostname = "DNS", ip = options.ip, dhcp = options.ip == nil  }
+local stackOptions = { hostname = "DNS", ip = options.src, dhcp = options.src == nil  }
 
 local stack = host.new(stackOptions)
 
