@@ -6,13 +6,19 @@ local Stack = require("net.stack")
 
 local CONFIG_PATH = "router_config.json"
 
-local hubList = cee.listHubs()
-if #hubList == 0 then error("No hubs found.") end
+local hubList = cee.listHubs() or {}
 table.sort(hubList, function(a, b) return tostring(a.id) < tostring(b.id) end)
+
+local localPins = {}
+for _, pin in ipairs({ 1, 3 }) do
+    local ok = pcall(cee.send, pin, "")
+---@diagnostic disable-next-line: no-unknown
+    if ok then localPins[#localPins + 1] = pin end
+end
 
 ---@class WiredInterfaceRouterConfigEntry
 ---@field name string
----@field hub integer
+---@field hub integer?
 ---@field pin integer
 
 ---@type WiredInterfaceRouterConfigEntry[]
@@ -25,24 +31,39 @@ for hubIndex, hub in ipairs(hubList) do
         defaultWired[#defaultWired + 1] = { name = name, hub = hub.id, pin = pin }
     end
 end
+for _, pin in ipairs(localPins) do
+    defaultWired[#defaultWired + 1] = { name = "local_pin" .. pin, pin = pin }
+end
+
+local function peripheralLocation(hub, pin)
+    if hub ~= nil then return { hub, pin } end
+    return pin
+end
+
+local function locationLabel(hub, pin)
+    if hub ~= nil then return "hub " .. tostring(hub) .. ", pin " .. tostring(pin) end
+    return "local pin " .. tostring(pin)
+end
+
+local function hasDuplexRadio(location)
+    local ok, peripherals = pcall(cee.getPeripherals, location)
+    if not ok or type(peripherals) ~= "table" then return false end
+    for _, attached in ipairs(peripherals) do
+        if type(attached.hasReceiveAntenna) == "function" and type(attached.hasTransmitAntenna) == "function" then
+            local roleOk, canReceive = pcall(attached.hasReceiveAntenna)
+            local roleOk2, canTransmit = pcall(attached.hasTransmitAntenna)
+            if roleOk and canReceive == true and roleOk2 and canTransmit == true then return true end
+        end
+    end
+    return false
+end
 
 local function getRadios()
   ---@type radiointerface[]
   local radios = {}
     for _, hub in ipairs(hubList) do
         for pin = 3, 6 do
-            local ok, peripherals = pcall(cee.getPeripherals, { hub.id, pin })
-            local hasDuplex = false
-            if ok and type(peripherals) == "table" then
-                for _, attached in ipairs(peripherals) do
-                    if type(attached.hasReceiveAntenna) == "function" and type(attached.hasTransmitAntenna) == "function" then
-                        local roleOk, a = pcall(attached.hasReceiveAntenna)
-                        local roleOk2, b = pcall(attached.hasTransmitAntenna)
-                        if roleOk and a == true and roleOk2 and b == true then hasDuplex = true end
-                    end
-                end
-            end
-            if hasDuplex then
+            if hasDuplexRadio(peripheralLocation(hub.id, pin)) then
 ---@diagnostic disable-next-line: missing-fields
                 radios["radio" .. hub.id .. "_" .. pin] = {
                     enabled = true,
@@ -55,6 +76,18 @@ local function getRadios()
             end
         end
     end
+    for _, pin in ipairs(localPins) do
+        if hasDuplexRadio(pin) then
+---@diagnostic disable-next-line: missing-fields
+            radios["radio_local_" .. pin] = {
+                enabled = true,
+                pin = pin,
+                channel = 433,
+                rf = 32,
+                hairpin = false,
+            }
+        end
+    end
 
     return radios
 end
@@ -64,7 +97,7 @@ local function getModems()
     local modems = {}
     for _, hub in ipairs(hubList) do
         for pin = 3, 6 do
-            local location = { hub.id, pin }
+            local location = peripheralLocation(hub.id, pin)
             local ok, attached = pcall(cee.getPeripheral, location)
             if ok and iface.isComputerCraftModem(attached) then
                 local name = "modem" .. hub.id .. "_" .. pin
@@ -79,12 +112,24 @@ local function getModems()
             end
         end
     end
+    for _, pin in ipairs(localPins) do
+        local ok, attached = pcall(cee.getPeripheral, pin)
+        if ok and iface.isComputerCraftModem(attached) then
+            modems["modem_local_" .. pin] = {
+                enabled = true,
+                pin = pin,
+                channel = 4242,
+                replyChannel = 4242,
+                hairpin = false,
+            }
+        end
+    end
     return modems
 end
 
-local firstPort = defaultWired[1] and defaultWired[1].name or "pin3"
-local secondPort = defaultWired[2] and defaultWired[2].name or "pin4"
-local upstreamPort = defaultWired[3] and defaultWired[3].name or "pin5"
+local firstPort = defaultWired[1] and defaultWired[1].name or "local_pin1"
+local secondPort = defaultWired[2] and defaultWired[2].name or "local_pin2"
+local upstreamPort = defaultWired[3] and defaultWired[3].name or "local_pin3"
 
 local cfg, existed = config.load(CONFIG_PATH, {
     ip = "192.168.1.1",
@@ -124,7 +169,6 @@ local cfg, existed = config.load(CONFIG_PATH, {
         },
     },
     -- Names (net/dns.lua). Local records take priority; misses can be forwarded in order.
-    -- Upstreams must run a compatible DNS server from this library (not standard Internet DNS).
     -- DHCP clients use the router as their DNS server.
     dns = { enabled = true, ttl = 60, records = {}, upstreams = {}, upstream_timeout = 2 },
     wired = defaultWired,
@@ -133,8 +177,6 @@ local cfg, existed = config.load(CONFIG_PATH, {
       { cidr = "192.168.2.0/24", iface = secondPort },  -- second LAN / DHCP pool
       { cidr = "0.0.0.0/0",   iface = upstreamPort },    -- upstream link
     },
-    -- Address per interface. `ip` above is the LAN gateway (what clients are told);
-    -- `addresses` adds the other LAN gateway and WAN addresses.
     addresses = {
         [firstPort] = "192.168.1.1",
         [secondPort] = "192.168.2.1",
@@ -172,8 +214,9 @@ assert(cfg.log_events == nil or type(cfg.log_events) == "boolean",
 
 print("Machine IP: " .. MACHINE_IP)
 print("Hostname: " .. HOSTNAME)
-print("Found " .. #hubList .. " hub(s):")
+print("Found " .. #hubList .. " hub(s) and " .. #localPins .. " local pin(s):")
 for i, hub in ipairs(hubList) do print("Hub " .. i .. ": " .. hub.id) end
+if #hubList == 0 then print("No hubs found; using local pins where available.") end
 ---@type Stack
 local stack
 if _G.netStack then
@@ -199,21 +242,26 @@ end
 stack.logEvents = cfg.log_events == true
 if stack.logEvents then print("Raw event logging enabled (very verbose).") end
 for _, w in ipairs(cfg.wired) do
-    stack:addInterface(iface.wired(w.name, w.hub, w.pin, { hairpin = w.hairpin }))
+    if w.hub ~= nil then
+        stack:addInterface(iface.wired(w.name, w.hub, w.pin, { hairpin = w.hairpin }))
+    else
+        stack:addInterface(iface.pin(w.name, w.pin, { hairpin = w.hairpin }))
+    end
 end
 
 local HAS_WIRELESS_CAPABILITY = false
 if next(cfg.radios) ~= nil then
   for k, r in pairs(cfg.radios) do
     if r.enabled then
+      local location = peripheralLocation(r.hub, r.pin)
       local radioIface = iface.radioFromPeripherals(
 ---@diagnostic disable-next-line: missing-fields
-        k, { r.hub, r.pin }, r.channel, r.rf, { hairpin = r.hairpin })
+        k, location, r.channel, r.rf, { hairpin = r.hairpin })
       if radioIface then
         HAS_WIRELESS_CAPABILITY = true
         stack:addInterface(radioIface)
       else
-        print("No radio found at hub " .. r.hub .. ", pin " .. r.pin .. ", skipping.")
+        print("No radio found at " .. locationLabel(r.hub, r.pin) .. ", skipping.")
       end
     end
   end
@@ -225,13 +273,14 @@ if next(cfg.modems) ~= nil then
   for k, m in pairs(cfg.modems) do
     if m.enabled then
       local channel = m.channel or 4242
+      local location = peripheralLocation(m.hub, m.pin)
       local modemIface = iface.modemFromPeripherals(
-        k, { m.hub, m.pin }, { channel = channel, replyChannel = m.replyChannel, hairpin = m.hairpin })
+        k, location, { channel = channel, replyChannel = m.replyChannel, hairpin = m.hairpin })
       if modemIface then
         HAS_MODEM_CAPABILITY = true
         stack:addInterface(modemIface)
       else
-        print("No ComputerCraft modem found at hub " .. m.hub .. ", pin " .. m.pin .. ", skipping.")
+        print("No ComputerCraft modem found at " .. locationLabel(m.hub, m.pin) .. ", skipping.")
       end
     end
   end
@@ -329,9 +378,9 @@ elseif stack.dhcpServer then
 end
 if stack.firewall then print("Firewall: enabled") end
 if HAS_WIRELESS_CAPABILITY then
-  for _, r in ipairs(cfg.radios) do
+  for _, r in pairs(cfg.radios) do
     if r.enabled then
-      print("Radio: hub " .. r.hub .. ", pin " .. r.pin .. ", channel " .. r.channel .. ", RF " .. r.rf
+      print("Radio: " .. locationLabel(r.hub, r.pin) .. ", channel " .. r.channel .. ", RF " .. r.rf
         .. ", hairpin forwarding " .. (r.hairpin and "allowed (repeater)" or "dropped"))
     end
   end
@@ -340,7 +389,7 @@ if HAS_MODEM_CAPABILITY then
   for _, m in pairs(cfg.modems) do
     if m.enabled then
       local channel = m.channel or 4242
-      print("ComputerCraft modem: hub " .. m.hub .. ", pin " .. m.pin .. ", channel " .. channel
+      print("ComputerCraft modem: " .. locationLabel(m.hub, m.pin) .. ", channel " .. channel
         .. ", reply channel " .. (m.replyChannel or channel))
     end
   end
