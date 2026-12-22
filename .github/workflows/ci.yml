@@ -32,10 +32,12 @@ jobs:
       - name: Copy project & minify Lua files
         run: |
           mkdir -p dist
-          rsync -avm --exclude='/dist/' --exclude='.*' --include='*/' --include='*.lua' --exclude='*' ./ dist/
+          rsync -avm --exclude='/dist/' --exclude='/libraries/' --exclude='.*' --include='*/' --include='*.lua' --exclude='*' ./ dist/
           find dist/ -type f -name "*.lua" | while read -r file; do
-              luasrcdiet --maximum "$file" -o "$file"
+            luasrcdiet --maximum "$file" -o "$file.min"
+            mv "$file.min" "$file"
           done
+
       - name: Upload minified archive
         uses: actions/upload-artifact@v4
         with:
