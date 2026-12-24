@@ -27,6 +27,24 @@ end
 -- Every interface may carry hairpin: false = a packet that arrived here is not
 -- forwarded back out of the same interface.
 
+-- Loopback is a virtual interface, sending injects a packet into the owning
+-- stack's local receive queue rather than transmitting it to hardware.
+---@param name string
+---@param enqueue fun(packet: ippacket): boolean, string?
+---@return loopbackinterface
+function iface.loopback(name, enqueue)
+    assert(type(enqueue) == "function", "loopback enqueue callback must be a function")
+    return {
+        name = name, type = "loopback", hairpin = false,
+        send = function(_, packet)
+            return enqueue(packet)
+        end,
+        receive = function()
+            return false
+        end,
+    }
+end
+
 -- Wired interface on a CEE hub pin. opts.hairpin = false forbids hairpin forwarding.
 ---@param name string
 ---@param hubId integer

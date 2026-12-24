@@ -33,6 +33,7 @@
 local ipmod = require("net.ip")
 local routeMod = require("net.route")
 local neighMod = require("net.neigh")
+local ifaceMod = require("net.iface")
 local ICMP = ipmod.ICMP
 local unpack = table.unpack or unpack
 
@@ -201,6 +202,9 @@ end
 ---@field txq table<string, {control: Fifo, bulk: Fifo, streak: integer}>
 ---@field txActive table<string, boolean>
 ---@field txIdle table<string, boolean>
+---@field loopbackQueue Fifo
+---@field loopbackActive boolean
+---@field loopbackIdle boolean
 ---@field txQueueMax integer
 ---@field hardwareStats? fun(): table<string, integer>
 ---@field statsBytes boolean
@@ -281,6 +285,20 @@ local function parseIngressConfig(opts)
     return default, interfaces
 end
 
+local LOOPBACK_NETWORK = assert(ipmod.parse("127.0.0.0"))
+
+---@param address ipaddress
+---@return boolean
+local function isLoopbackAddress(address)
+    local parsed = ipmod.parse(address)
+    return parsed ~= nil and ipmod.inSubnet(parsed, LOOPBACK_NETWORK, 8)
+end
+
+---@param routeTable RouteTable
+local function getDefaultRoutes(routeTable)
+    routeTable:add("127.0.0.0/8", "loopback", 0)
+    return routeTable
+end
 
 -- Construction
 --- opts: ip, mac, hostname, forwarding, strictIngress, ttl, routes,
@@ -318,7 +336,7 @@ function Stack.new(opts)
     self.sweepInterval = opts.sweepInterval or 5 -- seconds
     self.interfaces = {}
     self.ifaceList = {}
-    self.routes = opts.routes or routeMod.new()
+    self.routes = getDefaultRoutes(opts.routes or routeMod.new())
     self.neighbors = neighMod.new(opts.arpTimeout or 60000, opts.maxNeighbors or 32,
         opts.neighborPolicy)
     if opts.firewall then
@@ -358,6 +376,9 @@ function Stack.new(opts)
     self.txQueueMax = opts.txQueue or 64 -- packets waiting per interface and priority
     assert(type(self.txQueueMax) == "number" and self.txQueueMax >= 1 and self.txQueueMax % 1 == 0,
         "txQueue must be a positive integer")
+    self.loopbackQueue = newFifo()
+    self.loopbackActive = false
+    self.loopbackIdle = false
     self.hardwareStats = opts.hardwareStats -- optional function() => { dropped = n, queued = n }
     self.statsBytes = opts.statsBytes == true
     self.statsInterval = opts.statsInterval
@@ -369,6 +390,9 @@ function Stack.new(opts)
     assert(opts.logEvents == nil or type(opts.logEvents) == "boolean",
         "logEvents must be true or false")
     self.logEvents = opts.logEvents == true
+    self:addInterface(ifaceMod.loopback("loopback", function(packet)
+        return self:_queueLoopback(packet)
+    end))
     return self
 end
 
@@ -379,11 +403,14 @@ end
 function Stack:setAddress(ifaceName, address)
     assert(type(ifaceName) == "string", "ifaceName must be a string")
     assert(ipmod.parse(address), "invalid address: " .. tostring(address))
+    if ifaceName == "loopback" then
+        assert(isLoopbackAddress(address), "loopback address must be in 127.0.0.0/8")
+    end
     local old = self.addresses[ifaceName]
     if old then self.ownedIps[old] = nil end
     self.addresses[ifaceName] = address
     self.ownedIps[address] = ifaceName
-    if self.ip == "0.0.0.0" then self.ip = address end
+    if self.ip == "0.0.0.0" and ifaceName ~= "loopback" then self.ip = address end
 end
 
 ---@param ifaceName string
@@ -403,7 +430,7 @@ function Stack:getAddress(ifaceName) return self.addresses[ifaceName] end
 ---@param address ipaddress
 ---@return boolean
 function Stack:ownsAddress(address)
-    return address == self.ip or self.ownedIps[address] ~= nil
+    return address == self.ip or self.ownedIps[address] ~= nil or isLoopbackAddress(address)
 end
 
 function Stack:_log(msg)
@@ -526,6 +553,8 @@ end
 ---@return boolean
 function Stack:addInterface(i)
     if not i then return false end -- e.g. radioFromPeripherals found no radio
+    assert(i.name ~= "loopback" or not self.interfaces.loopback,
+        "The loopback interface is built in and cannot be replaced")
     self.interfaces[i.name] = i
     self.ifaceList[#self.ifaceList + 1] = i
     return true
@@ -626,9 +655,69 @@ end
 function Stack:output(ifaceName, packet)
     local i = self.interfaces[ifaceName]
     if not i then return false, "Unknown interface " .. tostring(ifaceName) end
-    packet.mac = self.mac
+    if i.type == "loopback" then
+        packet.mac = nil
+    else
+        packet.mac = self.mac
+    end
+    if i.type == "loopback" then return self:_transmit(i, packet) end
     if not self.txActive[ifaceName] then return self:_transmit(i, packet) end
     return self:_enqueue(i, packet)
+end
+
+---@param packet ippacket
+---@return boolean, string?
+function Stack:_queueLoopback(packet)
+    if not self.loopbackActive then
+        return self:_receiveLoopback(packet)
+    end
+    if self.loopbackQueue.n >= self.txQueueMax then
+        self:_count("loopback", "tx_queue_full")
+        return false, "loopback queue full"
+    end
+    push(self.loopbackQueue, packet)
+    if self.loopbackIdle then
+        self.loopbackIdle = false
+        os.queueEvent("stack_loopback")
+    end
+    return true
+end
+
+---@param raw rawpacket
+---@return boolean, string?
+function Stack:_receiveLoopback(raw)
+    self:_count("loopback", "rx_events")
+    local valid, err, packet = ipmod.validate(raw)
+    if not valid then
+        self:_count("loopback", "rx_invalid")
+        self:_log("Invalid loopback packet: " .. tostring(err))
+        return false, err
+    end
+    if not packet then return false, "loopback packet validation returned no packet" end
+    if not isLoopbackAddress(packet.src) or not isLoopbackAddress(packet.dest) then
+        self:_count("loopback", "rx_invalid")
+        self:_log("Dropping loopback packet with a non-loopback source or destination")
+        return false, "loopback source and destination must be in 127.0.0.0/8"
+    end
+
+    self:_log("Received loopback packet from " .. packet.src .. " to " .. packet.dest)
+    self:_deliver(packet, self.interfaces.loopback)
+    return true
+end
+
+function Stack:_loopbackLoop()
+    self.loopbackActive = true
+    while true do
+        local packet
+        if self.loopbackQueue.n > 0 then packet = pop(self.loopbackQueue) end
+        if packet then
+            self:_receiveLoopback(packet)
+        else
+            self.loopbackIdle = true
+            os.pullEvent("stack_loopback")
+            self.loopbackIdle = false
+        end
+    end
 end
 
 -- The actual transmission (may block the calling coroutine for a tick).
@@ -739,10 +828,21 @@ function Stack:send(destIp, transport, ttl, sourceIp)
     if sourceIp ~= nil and (not ipmod.parse(sourceIp) or not self:ownsAddress(sourceIp)) then
         return false, "Source address is not owned by this stack"
     end
-    if self.txActive[ifaceName] and type(transport.payload) == "table" then
+    if sourceIp ~= nil and isLoopbackAddress(sourceIp) and ifaceName ~= "loopback" then
+        return false, "Loopback source can only be used on the loopback interface"
+    end
+    if ifaceName == "loopback" and sourceIp ~= nil and not isLoopbackAddress(sourceIp) then
+        return false, "Loopback source must be in 127.0.0.0/8"
+    end
+    if (self.txActive[ifaceName] or ifaceName == "loopback")
+        and type(transport.payload) == "table" then
         transport.payload = copyValue(transport.payload, 0) -- it is sent later; don't share it
     end
-    local srcIp = sourceIp or self.addresses[ifaceName] or self.ip
+    local srcIp = sourceIp or self.addresses[ifaceName]
+        or (ifaceName == "loopback" and "127.0.0.1") or self.ip
+    if ifaceName == "loopback" and not isLoopbackAddress(srcIp) then
+        return false, "Loopback source must be in 127.0.0.0/8"
+    end
     return self:output(ifaceName,
         ipmod.newPacket(srcIp, destIp, transport, ttl or self.defaultTTL))
 end
@@ -879,6 +979,11 @@ function Stack:input(iface, raw)
         return
     end
     if not pck then return end
+    if iface.type ~= "loopback" and isLoopbackAddress(pck.dest) then
+        self:_count(iface.name, "rx_not_for_us")
+        self:_log("Dropping externally received packet for a loopback address")
+        return
+    end
     local hasIp = pck.src ~= "0.0.0.0"
 
     -- 2. Ingress filtering (IP Spoofing Protection)
@@ -1096,19 +1201,26 @@ function Stack:sweep()
     end
 end
 
---- Blocking main loop: a receive coroutine, one sender per interface, and registered workers.
+--- Blocking main loop: receive and loopback workers, one sender per hardware interface,
+--- and registered workers.
 --- Add interfaces and workers BEFORE calling run(). The neighbor table is swept on a timer,
 --- so a quiet network still expires entries (and busy ones don't re-scan on every event).
 function Stack:run()
-    local functions = { function() self:_rxLoop() end }
+    local functions = {
+        function() self:_rxLoop() end,
+        function() self:_loopbackLoop() end,
+    }
     for _, i in ipairs(self.ifaceList) do
-        functions[#functions + 1] = function() self:_txLoop(i) end
+        if i.type ~= "loopback" then
+            functions[#functions + 1] = function() self:_txLoop(i) end
+        end
     end
     for _, worker in ipairs(self.workers) do
         functions[#functions + 1] = worker
     end
     local ok, err = pcall(parallel.waitForAny, unpack(functions))
     self.txActive, self.txIdle = {}, {}
+    self.loopbackActive, self.loopbackIdle = false, false
     if not ok then error(err, 0) end
 end
 
@@ -1132,6 +1244,8 @@ function Stack:_rxLoop()
             timer = os.startTimer(self.sweepInterval)
         elseif ev[1] == "timer" and self.dhcpClient and ev[2] == self.dhcpClient.timer then
             self.dhcpClient:renew()
+        elseif ev[1] == "stack_loopback" then
+            -- The loopback worker consumes this wake-up and delivers its queue.
         elseif not self:handleEvent(ev) and self.onEvent then
             self.onEvent(ev)
         end
