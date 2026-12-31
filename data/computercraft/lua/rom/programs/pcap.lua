@@ -100,10 +100,10 @@ print("Capturing pin(s) " .. table.concat(capturePinList, ", ") ..
 
 while true do
     local event = { os.pullEvent() }
-    if event[1] == "cee_message" and capturePins[event[2]] then
-
 ---@diagnostic disable-next-line: no-unknown
-        local pin, sender, packet = event[2], event[3], event[4]
+    local packet, sender, pin = event[2], event[3], event[4]
+    if event[1] == "cee_message" and capturePins[pin] then
+---@diagnostic disable-next-line: no-unknown
         ---@cast pin integer
         ---@cast sender integer
         ---@cast packet ippacket

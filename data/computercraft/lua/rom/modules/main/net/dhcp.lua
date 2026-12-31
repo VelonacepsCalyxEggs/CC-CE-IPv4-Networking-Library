@@ -6,11 +6,13 @@ local ip = require("net.ip")
 ---@field end_ip? ipaddress
 ---@field pool? "routes"
 ---@field gateway? ipaddress
+---@field server_id? ipaddress
 ---@field dns? ipaddress
 ---@field ttl? integer
 ---@field lease_time? integer
 ---@field excluded_ips? ipaddress[]
 ---@field interfaces? string[]
+---@field scopes? DhcpServerConfig[]
 ---@field max_leases? integer
 ---@field max_pending_offers? integer
 ---@field enforce_ttl? boolean
@@ -98,6 +100,7 @@ local ip = require("net.ip")
 ---@field last? integer
 ---@field subnet? cidr
 ---@field gateway ipaddress
+---@field serverId ipaddress
 ---@field dns ipaddress
 ---@field maxLeases integer
 ---@field maxPending integer
@@ -106,6 +109,8 @@ local ip = require("net.ip")
 ---@field enforceTTL boolean
 ---@field leases table<macaddress, DhcpServerLease>
 ---@field cache table<string, {version: integer, list: DhcpCandidate[]}>
+---@field scopes? DhcpServer[]
+---@field scopeByIface? table<string, DhcpServer>
 local dhcp = {
     BROADCAST = "255.255.255.255",
     SERVER_PORT = 67,
@@ -128,6 +133,8 @@ end
 --   gateway, dns, ttl, lease_time, excluded_ips
 --   interfaces                 list of interface names DHCP is served on
 --                              (omit = every interface, including radio)
+--   scopes                     list of independent configurations, each with
+--                              its own non-empty interfaces list
 --   max_leases                 defaults to min(pool, 64, the neighbor table size)
 --   max_pending_offers         offers per interface that haven't been confirmed
 --                              yet (default 8), limits lease-starvation floods
@@ -141,6 +148,47 @@ end
 ---@return DhcpServer
 function dhcp.newServer(stack, config)
     assert(type(config) == "table", "DHCP server configuration must be a table")
+    if config.scopes ~= nil then
+        assert(type(config.scopes) == "table" and #config.scopes > 0,
+            "dhcp.scopes must be a non-empty list")
+        local manager = {
+            stack = stack,
+            scopes = {},
+            scopeByIface = {},
+        }
+        local neighborLimit = stack.neighbors and stack.neighbors.max or 64
+        manager.maxLeases = config.max_leases or math.min(64, neighborLimit)
+        assert(integer(manager.maxLeases, 1, 4096), "Invalid DHCP max_leases")
+        for index, scopeConfig in ipairs(config.scopes) do
+            assert(type(scopeConfig) == "table", "dhcp.scopes entries must be tables")
+            assert(type(scopeConfig.interfaces) == "table" and #scopeConfig.interfaces > 0,
+                "dhcp.scopes[" .. index .. "].interfaces must be a non-empty list")
+            ---@type DhcpServerConfig
+            local merged = {}
+---@diagnostic disable-next-line: no-unknown
+            for key, value in pairs(config) do
+---@diagnostic disable-next-line: no-unknown
+                if key ~= "scopes" and key ~= "interfaces" then merged[key] = value end
+            end
+---@diagnostic disable-next-line: no-unknown
+            for key, value in pairs(scopeConfig) do merged[key] = value end
+            merged.server_id = scopeConfig.server_id or scopeConfig.gateway
+                or config.server_id or config.gateway or stack.ip
+            local scope = dhcp.newServer(stack, merged)
+            for _, ifaceName in ipairs(scopeConfig.interfaces) do
+                assert(type(ifaceName) == "string" and ifaceName ~= "",
+                    "dhcp.scopes[" .. index .. "].interfaces entries must be names")
+                assert(not manager.scopeByIface[ifaceName],
+                    "DHCP interface '" .. ifaceName .. "' is assigned to multiple scopes")
+---@diagnostic disable-next-line: no-unknown
+                manager.scopeByIface[ifaceName] = scope
+            end
+---@diagnostic disable-next-line: no-unknown
+            manager.scopes[#manager.scopes + 1] = scope
+        end
+        return setmetatable(manager, { __index = dhcp })
+    end
+
     local routePool = config.pool == "routes"
 ---@diagnostic disable-next-line: no-unknown
     local first, last, network, prefix
@@ -162,15 +210,21 @@ function dhcp.newServer(stack, config)
         assert(last - first < 4096, "DHCP pool may contain at most 4096 addresses")
     end
 
-    local serverAddress = ip.parse(stack.ip)
-    assert(serverAddress, "Invalid DHCP server address")
+    local stackAddress = ip.parse(stack.ip)
+    assert(stackAddress, "Invalid DHCP server address")
+    local gateway = config.gateway or stack.ip
+    local gatewayAddress = ip.parse(gateway)
+    assert(gatewayAddress, "Invalid DHCP gateway address")
+    local serverId = config.server_id or stack.ip
+    local serverIdAddress = ip.parse(serverId)
+    assert(serverIdAddress, "Invalid DHCP server identifier")
     if not routePool then
-        assert(not (serverAddress >= first and serverAddress <= last),
+        assert(not (serverIdAddress >= first and serverIdAddress <= last)
+            and not (gatewayAddress >= first and gatewayAddress <= last)
+            and not (stackAddress >= first and stackAddress <= last),
             "DHCP pool must not include the server address")
     end
-    local gateway = config.gateway or stack.ip
     local dns = config.dns or gateway
-    assert(ip.parse(gateway), "Invalid DHCP gateway address")
     assert(ip.parse(dns), "Invalid DHCP DNS address")
 
     local maxRouteCandidates = config.max_route_candidates or 4096
@@ -222,6 +276,7 @@ function dhcp.newServer(stack, config)
         last = last,
         subnet = config.subnet,
         gateway = gateway,
+        serverId = serverId,
         dns = dns,
         maxLeases = maxLeases,
         maxPending = maxPending,
@@ -238,6 +293,13 @@ end
 ---@param address ipaddress
 ---@return integer | nil
 function dhcp:ttlCap(address)
+    if self.scopes then
+        for _, scope in ipairs(self.scopes) do
+            local ttl = scope:ttlCap(address)
+            if ttl then return ttl end
+        end
+        return nil
+    end
     if not self.enforceTTL then return nil end
     for _, lease in pairs(self.leases) do
         if lease.ip == address and not lease.pending then return self.ttl end
@@ -325,7 +387,9 @@ function dhcp:_buildCandidates(ifaceName)
                     if #candidates >= self.maxRouteCandidates then break end
                     local candidate = ip.tostring(address)
                     local routedIface, selectedRoute = self.stack.routes:lookup(candidate)
-                    if candidate ~= self.stack.ip and not self.excludedIps[candidate]
+                    if candidate ~= self.gateway and candidate ~= self.serverId
+                        and candidate ~= self.stack.ip
+                        and not self.excludedIps[candidate]
                         and not seen[candidate] and routedIface == ifaceName and selectedRoute ~= nil then
                         seen[candidate] = true
                         candidates[#candidates + 1] = {
@@ -396,7 +460,7 @@ end
 ---@param xid string|number
 function dhcp:_reply(iface, message, xid)
     message.xid = xid
-    local packet = ip.newPacket(self.stack.ip, dhcp.BROADCAST, {
+    local packet = ip.newPacket(self.serverId, dhcp.BROADCAST, {
         protocol = "UDP",
         sport = dhcp.SERVER_PORT,
         dport = dhcp.CLIENT_PORT,
@@ -409,6 +473,43 @@ end
 ---@param transport anytransport
 ---@param iface netinterface
 function dhcp:handle(packet, transport, iface)
+    if self.scopes then
+        local scope = self.scopeByIface[iface.name]
+        if not scope then return end
+
+        local request = transport.payload
+        if transport.sport == dhcp.CLIENT_PORT and type(request) == "table"
+            and (type(request.xid) == "number" or type(request.xid) == "string")
+            and request.action == "DISCOVER" and packet.mac ~= nil
+            and ip.validMAC(packet.mac) then
+            for _, configuredScope in ipairs(self.scopes) do
+                configuredScope:_expire()
+            end
+
+            local leaseCount = 0
+            local movingLease = false
+            for _, configuredScope in ipairs(self.scopes) do
+                for _ in pairs(configuredScope.leases) do leaseCount = leaseCount + 1 end
+                if configuredScope ~= scope and configuredScope.leases[packet.mac] then
+                    movingLease = true
+                end
+            end
+            if not scope.leases[packet.mac] and not movingLease and leaseCount >= self.maxLeases then
+                self.stack:_log("DHCP lease limit reached, ignoring DISCOVER from " .. packet.mac)
+                return
+            end
+            scope:handle(packet, transport, iface)
+            if movingLease and scope.leases[packet.mac] then
+                for _, configuredScope in ipairs(self.scopes) do
+---@diagnostic disable-next-line: no-unknown
+                    if configuredScope ~= scope then configuredScope.leases[packet.mac] = nil end
+                end
+            end
+            return
+        end
+        scope:handle(packet, transport, iface)
+        return
+    end
     if self.allowedIfaces and not self.allowedIfaces[iface.name] then return end
     if transport.sport ~= dhcp.CLIENT_PORT then return end -- requests come FROM port 68
     local request = transport.payload
@@ -441,26 +542,26 @@ function dhcp:handle(packet, transport, iface)
             iface = iface.name, expires = now() + 30, pending = true,
         }
         self:_reply(iface, {
-            action = "OFFER", yiaddr = candidate.ip, server_id = self.stack.ip,
+            action = "OFFER", yiaddr = candidate.ip, server_id = self.serverId,
             lease_time = self.leaseTime, subnet = candidate.subnet,
             gateway = self.gateway, dns = self.dns, ttl = self.ttl,
         }, request.xid)
     elseif request.action == "REQUEST" then
-        if request.server_id and request.server_id ~= self.stack.ip then return end
+        if request.server_id and request.server_id ~= self.serverId then return end
         local address = request.requested_ip
         if not address then return end
         local lease = self.leases[mac]
         if not lease or lease.iface ~= iface.name or lease.ip ~= address or not ip.parse(address)
             or self.stack.routes:lookup(address) ~= iface.name
             or self:_inUse(address, mac) or self:_neighborInUse(address, mac) then
-            self:_reply(iface, { action = "NAK", server_id = self.stack.ip }, request.xid)
+            self:_reply(iface, { action = "NAK", server_id = self.serverId }, request.xid)
             return
         end
 
         lease.pending = nil
         lease.expires = now() + self.leaseTime
         self:_reply(iface, {
-            action = "ACK", yiaddr = address, server_id = self.stack.ip,
+            action = "ACK", yiaddr = address, server_id = self.serverId,
             lease_time = self.leaseTime, subnet = lease.subnet,
             gateway = self.gateway, dns = self.dns, ttl = self.ttl,
         }, request.xid)

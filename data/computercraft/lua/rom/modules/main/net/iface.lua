@@ -27,6 +27,24 @@ end
 -- Every interface may carry hairpin: false = a packet that arrived here is not
 -- forwarded back out of the same interface.
 
+-- Loopback is a virtual interface, sending injects a packet into the owning
+-- stack's local receive queue rather than transmitting it to hardware.
+---@param name string
+---@param enqueue fun(packet: ippacket): boolean, string?
+---@return loopbackinterface
+function iface.loopback(name, enqueue)
+    assert(type(enqueue) == "function", "loopback enqueue callback must be a function")
+    return {
+        name = name, type = "loopback", hairpin = false,
+        send = function(_, packet)
+            return enqueue(packet)
+        end,
+        receive = function()
+            return false
+        end,
+    }
+end
+
 -- Wired interface on a CEE hub pin. opts.hairpin = false forbids hairpin forwarding.
 ---@param name string
 ---@param hubId integer
@@ -42,10 +60,9 @@ function iface.wired(name, hubId, pin, opts)
             return transmit(cee.send, { self.hub, self.pin }, packet)
         end,
         receive = function(self, ev)
-            -- ev = { "cee_message", {hub, pin}, ?, packet }
-            if ev[1] == "cee_message" and type(ev[2]) == "table"
-                and ev[2][1] == self.hub and ev[2][2] == self.pin then
-                return true, ev[4]
+            if ev[1] ~= "cee_message" then return false end
+            if ev[4] == self.pin and ev[5] == self.hub then
+                return true, ev[2]
             end
             return false
         end,
@@ -68,11 +85,7 @@ function iface.pin(name, pin, opts)
         end,
         receive = function(self, ev)
             if ev[1] ~= "cee_message" then return false end
----@diagnostic disable-next-line: no-unknown
-            local p = ev[2]
----@diagnostic disable-next-line: no-unknown
-            if type(p) == "table" then p = p[2] end
-            if p == self.pin then return true, ev[4] end
+            if ev[4] == self.pin and ev[5] == nil then return true, ev[2] end
             return false
         end,
     }
@@ -100,13 +113,16 @@ function iface.radio(name, radio, opts)
             return transmit(self.radio.transmit, packet)
         end,
         receive = function(self, ev)
-            -- ev = { "cee_radio_message", channel, senderId, packet, distance, margin }
             if ev[1] ~= "cee_radio_message" then return false end
-            if self.channel ~= nil and ev[2] ~= self.channel then return false end
-            if self.filter and not self.filter(ev[2], ev[3], ev[5], ev[6]) then
+            -- Currently with some assumptions... I pray for a Wiki.
+---@diagnostic disable-next-line: no-unknown
+            local payload, senderId, channel, distance, margin = ev[2], ev[3], ev[4], ev[5], ev[6]
+
+            if self.channel ~= nil and channel ~= self.channel then return false end
+            if self.filter and not self.filter(channel, senderId, distance, margin) then
                 return true, nil, "filtered"
             end
-            return true, ev[4]
+            return true, payload
         end,
     }
 end
@@ -133,7 +149,7 @@ function iface.radioFromPeripherals(name, location, channel, level, opts)
     end
     local radio = cee.getModem(location)
     if radio then
-        if radio.getRole() == "tx" then
+        if radio.hasTransmitAntenna() == true then
             radio.setChannel(channel)
             radio.setLevel(level)
         else
@@ -147,6 +163,70 @@ function iface.radioFromPeripherals(name, location, channel, level, opts)
             { channel = channel, hairpin = opts.hairpin, filter = opts.filter })
     end
     return nil
+end
+
+local function isComputerCraftModem(modem)
+    if modem == nil then return false end
+    local function hasMethod(name)
+---@diagnostic disable-next-line: no-unknown
+        local ok, method = pcall(function() return modem[name] end)
+        return ok and type(method) == "function"
+    end
+    return hasMethod("open") and hasMethod("transmit")
+end
+
+---@param modem any
+---@return boolean
+function iface.isComputerCraftModem(modem)
+    return isComputerCraftModem(modem)
+end
+
+-- A standard ComputerCraft modem interface.
+---@param name string
+---@param modem any
+---@param opts? modemoptions
+---@return modeminterface
+function iface.modem(name, modem, opts)
+    opts = opts or {}
+    assert(isComputerCraftModem(modem), "Expected a ComputerCraft modem peripheral")
+    local channel = opts.channel or 4242
+    local replyChannel = opts.replyChannel or channel
+    assert(type(channel) == "number" and channel % 1 == 0 and channel >= 0 and channel <= 65535,
+        "ComputerCraft modem channel must be an integer from 0 to 65535")
+    assert(type(replyChannel) == "number" and replyChannel % 1 == 0 and replyChannel >= 0 and replyChannel <= 65535,
+        "ComputerCraft modem reply channel must be an integer from 0 to 65535")
+
+    local function openIfNeeded(targetChannel)
+        if type(modem.isOpen) ~= "function" or not modem.isOpen(targetChannel) then
+            modem.open(targetChannel)
+        end
+    end
+    openIfNeeded(channel)
+    if replyChannel ~= channel then openIfNeeded(replyChannel) end
+    return {
+        name = name, type = "modem", modem = modem,
+        channel = channel, replyChannel = replyChannel,
+        hairpin = opts.hairpin == true,
+        send = function(self, packet)
+            return transmit(self.modem.transmit, self.channel, self.replyChannel, packet)
+        end,
+        receive = function(self, ev)
+            if ev[1] ~= "modem_message"
+                or (ev[3] ~= self.channel and ev[3] ~= self.replyChannel) then return false end
+            return true, ev[5]
+        end,
+    }
+end
+
+-- Find a CC modem at a local CEE pin or hub pin.
+---@param name string
+---@param location integer|integer[]
+---@param opts? modemoptions
+---@return modeminterface?
+function iface.modemFromPeripherals(name, location, opts)
+    local modem = cee.getPeripheral(location)
+    if not isComputerCraftModem(modem) then return nil end
+    return iface.modem(name, modem, opts)
 end
 
 return iface

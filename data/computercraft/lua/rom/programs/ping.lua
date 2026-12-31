@@ -17,6 +17,7 @@ local valueOptions = {
     { flag = "--dns",   name = "dns",   type = "ip",     optional = true, example = "8.8.8.8" },
     { flag = "--wait",  name = "wait",  type = "number", optional = true, example = "2" },
     { flag = "--count", name = "count", type = "number", optional = true, example = "4" },
+    { flag = "--frequency", name = "frequency", type = "number", optional = true, example = "433" },
 }
 
 local options = net_helpers.GetOptFromArgsObject(args, valueOptions, "ping")
@@ -30,19 +31,24 @@ local WAIT = options.wait or 2     -- seconds per packet
 ---@cast WAIT integer
 local COUNT = options.count or 4
 ---@cast COUNT integer
+local FREQUENCY = options.frequency or 433
+---@cast FREQUENCY integer
 if WAIT <= 0 then error("wait must be greater than 0", 0) end
 if COUNT < 1 or COUNT % 1 ~= 0 then error("count must be a positive integer", 0) end
 
 local stackOptions = { hostname = "Ping" }
+--- @cast stackOptions HostOptions
 if not clientAddress or clientAddress == "dhcp" then
-    stackOptions.dhcp = true
+    stackOptions.dhcp = { enabled = true }
 else
     stackOptions.ip = clientAddress
 end
 if dnsServer then
     stackOptions.dns = dnsServer
 end
-
+if FREQUENCY then
+    stackOptions.radio = { channel = FREQUENCY, rf = 32 }
+end
 local stack = host.new(stackOptions)
 
 local sentAt, gaveUp, received, late = {}, {}, 0, 0

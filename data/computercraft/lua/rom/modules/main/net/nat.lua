@@ -150,6 +150,18 @@ local function keyIn(proto, wport, rip, rport)
     return proto .. "|" .. tostring(wport) .. "|" .. rip .. "|" .. tostring(rport)
 end
 
+---@param payload icmppayload
+---@return boolean
+local function isIcmpErrorForEcho(payload)
+    local icmpType = payload.type
+    return (icmpType == ipmod.ICMP.DEST_UNREACHABLE
+            or icmpType == ipmod.ICMP.TIME_EXCEEDED
+            or icmpType == ipmod.ICMP.TABLE_FULL)
+        and payload.original_protocol == "ICMP"
+        and ipmod.parse(payload.original_dest) ~= nil
+        and type(payload.packet_id) == "number"
+end
+
 ---@param proto "ICMP"|"TCP"|"UDP"
 ---@return port?
 function Nat:_allocateWanPort(proto)
@@ -257,13 +269,24 @@ function Nat:translateIn(pck)
     if proto ~= "UDP" and proto ~= "TCP" and proto ~= "ICMP" then return true end
 
     if proto == "ICMP" then
-        if pck.data.payload.type ~= ipmod.ICMP.ECHO_REPLY then return true end
-        local key = keyIn("ICMP", pck.data.payload.packet_id, pck.src, 0)
+        local payload = pck.data.payload
+        ---@cast payload icmppayload
+        ---@type ipaddress
+        local remoteIp
+        if payload.type == ipmod.ICMP.ECHO_REPLY then
+            remoteIp = pck.src
+        elseif isIcmpErrorForEcho(payload) then
+            remoteIp = payload.original_dest
+        else
+            return true
+        end
+        ---@diagnostic disable-next-line: param-type-mismatch
+        local key = keyIn("ICMP", payload.packet_id, remoteIp, 0)
         local flow = self.flowsIn[key]
         if not flow then return false end
         flow.expires = now() + (self.timeouts.icmp or 10)
         pck.dest = flow.lanIp
-        pck.data.payload.packet_id = flow.origIcmpId
+        payload.packet_id = flow.origIcmpId
         return true
     end
 
@@ -301,8 +324,12 @@ end
     if not self:isWanIface(iface.name) then return false end
     local proto = pck.data.protocol
     if proto ~= "UDP" and proto ~= "TCP" and proto ~= "ICMP" then return false end
-    if proto == "ICMP" and pck.data.payload.type ~= ipmod.ICMP.ECHO_REPLY then
-        return false
+    if proto == "ICMP" then
+        local payload = pck.data.payload
+        ---@cast payload icmppayload
+        if payload.type ~= ipmod.ICMP.ECHO_REPLY and not isIcmpErrorForEcho(payload) then
+            return false
+        end
     end
     local savedDest = pck.dest
     local savedDport = pck.data.dport

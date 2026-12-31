@@ -73,10 +73,13 @@
 
 ---@class netinterface
 ---@field name string Unique per stack; routes point at it.
----@field type "wired" | "pin" | "radio"
+---@field type "wired" | "pin" | "radio" | "modem" | "loopback"
 ---@field hairpin boolean false = a packet that arrived here is never forwarded back out of it.
 ---@field send fun(self: netinterface, packet: ippacket): boolean?, string? Returns false + reason on failure; returning nothing counts as success.
 ---@field receive fun(self: netinterface, ev: table): boolean, rawpacket?, string? matched, packet, and a drop reason such as "filtered" when matched but dropped.
+
+---@class loopbackinterface: netinterface
+---@field type "loopback"
 
 ---@class wiredinterface: netinterface
 ---@field type "wired"
@@ -99,6 +102,16 @@
 ---@field radio any
 ---@field channel? integer
 ---@field filter? radiofilter
+
+---@class modemoptions: ifaceoptions
+---@field channel? integer
+---@field replyChannel? integer
+
+---@class modeminterface: netinterface
+---@field type "modem"
+---@field modem any
+---@field channel integer
+---@field replyChannel integer
 
 ---@class radarifaceFromPeripheralOpts: radiooptions
 ---@field hairpin? boolean
